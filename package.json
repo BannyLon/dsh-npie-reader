@@ -86,7 +86,7 @@
   "scripts": {
     "build": "node build.mjs",
     "test": "node --test test/*.test.mjs",
-    "test:fixes": "node --test test/store.test.mjs test/service.test.mjs test/tools.test.mjs test/page-progress.test.mjs test/library.test.mjs test/library-app.test.mjs test/library-bookrow-render.test.mjs test/ai-timeout.test.mjs test/theme-contrast.test.mjs",
+    "test:fixes": "node --test test/store.test.mjs test/service.test.mjs test/tools.test.mjs test/page-progress.test.mjs test/library.test.mjs test/library-app.test.mjs test/library-bookrow-render.test.mjs test/ai-timeout.test.mjs test/theme-contrast.test.mjs test/verify-gate-tap.test.mjs",
     "contract": "node scripts/check-host-contract.mjs --strict",
     "contract:lenient": "node scripts/check-host-contract.mjs",
     "check": "node scripts/verify-all.mjs --only build,test,contract",

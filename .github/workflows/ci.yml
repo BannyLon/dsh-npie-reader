@@ -48,5 +48,8 @@ jobs:
       # 只跑不依赖真浏览器的套件。带 Headless Chrome 的 check-*.mjs
       # （布局 / 主题对比度 / 菜单禁用等）需要本机浏览器，不在 CI 里跑；
       # 本地用 `npm run verify:all` 全量跑。
+      # ★ 钉 TAP reporter：Node 22 起默认 reporter 换成 spec，输出 `ℹ tests` 而不是
+      #   `# tests`。2026-12-06 本机 Node 24 上 `npm run verify` 的 test 门禁假红
+      #   （4351 条全过却判「读不到 TAP 汇总」）就是没钉这一条。钉死后 22 / 24 一致。
       - name: 无需浏览器的测试
-        run: node --test test/store.test.mjs test/service.test.mjs test/tools.test.mjs test/page-progress.test.mjs test/library.test.mjs test/library-app.test.mjs test/ai-timeout.test.mjs test/settings-patch.test.mjs test/speech-pronunciation.test.mjs
+        run: node --test --test-reporter=tap test/store.test.mjs test/service.test.mjs test/tools.test.mjs test/page-progress.test.mjs test/library.test.mjs test/library-app.test.mjs test/ai-timeout.test.mjs test/settings-patch.test.mjs test/speech-pronunciation.test.mjs test/verify-gate-tap.test.mjs

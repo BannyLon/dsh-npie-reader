@@ -79,7 +79,11 @@ const LOG_DIR = join(root, 'test', '.build', 'verify');
  */
 const GATES = [
   { name: 'build', script: 'build.mjs', timeout: 3 * 60_000, why: '产物（lib/index.js + lib/client.js）' },
-  { name: 'test', script: 'test/*.test.mjs', nodeArgs: ['--test'], timeout: 25 * 60_000, why: '全部单测', expect: tapExpect(1000) },
+  // ★ 必须显式钉 TAP reporter：Node 22 起默认 reporter 换成了 spec，输出 `ℹ tests 4351`
+  //   而不是 `# tests 4351`。不钉的话 `tapExpect` 读不到汇总，把「4351 条全过」判成
+  //   「读不到 TAP 汇总」—— 绿灯变红灯（2026-12-06 实测：本机 Node 24.22 全红，CI 的
+  //   Node 22 因为默认值不同才一直是绿的）。钉死之后两个版本输出一致，判据不用放宽。
+  { name: 'test', script: 'test/*.test.mjs', nodeArgs: ['--test', '--test-reporter=tap'], timeout: 25 * 60_000, why: '全部单测', expect: tapExpect(1000) },
   { name: 'contract', script: 'scripts/check-host-contract.mjs', args: ['--strict'], timeout: 3 * 60_000, why: '宿主契约（插槽 / 锚点 / inject / 版本口径）' },
   { name: 'classes', script: 'scripts/check-classes.mjs', timeout: 2 * 60_000, why: 'CSS 类名：用到必定义、定义必有用' },
   { name: 'contrast', script: 'scripts/check-theme-contrast.mjs', timeout: 2 * 60_000, why: '主题对比度（明暗 × 六套配色）' },

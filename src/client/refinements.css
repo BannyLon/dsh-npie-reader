@@ -6021,6 +6021,18 @@ button.npr-src-row-name.is-editable:hover { color: var(--npr-accent-strong); }
       所以：下面这些类目前**没有使用者**，接回界面时直接用，别重写。
       `WeeklyReport.jsx` 的 JS 那半边确实被 tree-shake 了（`WeeklyView` 在产物里
       命中 0 次），只有样式还留着。 */
+/* ★ `.npr-weekly` 是这一页的**根类**（`<div class="npr-workarea npr-weekly">`）。
+   它此前一直没定义，而 `check-classes.mjs` 的「用到必定义」把它算成了遗漏
+   （2026-12-06 实测：classes 门禁红在这一条）。
+
+   ★ 补成 `position: relative` 而不是加进 `HOOK_ONLY` 白名单，理由是照同类办：
+     同一层级的 `.npr-diary-workarea`（第 4369 行）就是这个写法，而周报的卡片流
+     将来接回界面时，`is-current` 高亮与错误态的浮层都需要一个定位锚点 ——
+     现在留成纯钩子，接回去那天再补，就又是一次「照着印象写一版」。
+     ★ 这里只放定位锚点，不放 padding / 背景：骨架（网格、拖动区、窄容器纵向翻转）
+       全部复用 `.npr-workarea > .npr-layout` 那套既有规则，多写一条就会叠出空缝。 */
+.npr-weekly { position: relative; }
+
 .npr-weekly-brand { font-size: 12.5px; font-weight: 600; color: var(--npr-fg); margin-right: auto; padding-left: 2px; }
 
 .npr-weekly-list { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 10px 8px 14px; display: flex; flex-direction: column; gap: 2px; }

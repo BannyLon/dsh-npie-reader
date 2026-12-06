@@ -66,11 +66,29 @@ const toPosix = (p) => p.split(sep).join('/');
 const md5 = (text) => createHash('md5').update(text).digest('hex');
 const sample = (list, n = 3) => (list.length <= n ? list.join(', ') : `${list.slice(0, n).join(', ')} …（共 ${list.length}）`);
 
+/**
+ * 操作系统 / 编辑器留下的垃圾文件：**源码树里可能有，但永远不会进 npm 包**。
+ *
+ * ★ 为什么必须在这里排除（2026-12-06 实测）：`.npr-weekly` 那轮同时暴露了这条 ——
+ *   macOS Finder 一浏览目录就会写 `.DS_Store`，`vendor/.DS_Store` 与
+ *   `vendor/pdfjs/.DS_Store` 于是出现在源码树清单里，而 npm 打包默认忽略它们，
+ *   `missingVendor` 就报「vendor/ 里 2 个文件没打进包」。
+ *   ★ 那**不是**打包漏了东西：把它们塞进包里才是错的（把用户机器的目录元数据
+ *   分发给所有人）。所以修的是**清单口径**，不是删文件 —— 删掉治不了本，
+ *   下次用 Finder 点一下 `vendor/` 就复发。
+ * ★ 只排除「确定永不进包」的，不排除业务文件：多排除一个真产物会让
+ *   `extraVendor` 那一侧失去牙（包里多出来的东西再也报不出来）。
+ */
+const OS_JUNK = new Set(['.DS_Store', 'Thumbs.db', 'desktop.ini', '.localized']);
+const isOsJunk = (name) => OS_JUNK.has(name) || name.startsWith('._');
+
 /** 递归列文件，返回相对 `base` 的 posix 路径（排序，便于比对与复现）。 */
 function listFiles(dir, base = dir) {
   const out = [];
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const full = join(dir, entry.name);
+    // ★ 跳过整棵垃圾子树（例如 `__MACOSX/`），而不只是文件
+    if (isOsJunk(entry.name) || entry.name === '__MACOSX') continue;
     if (entry.isDirectory()) out.push(...listFiles(full, base));
     else if (entry.isFile()) out.push(toPosix(relative(base, full)));
   }
