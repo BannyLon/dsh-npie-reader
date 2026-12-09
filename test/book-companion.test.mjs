@@ -117,13 +117,23 @@ describe('槽位设施逐层传到伴读面板', () => {
 
   test('★ 伴读用的插槽是插件自己注册过的那个名字', () => {
     // 插槽名写错 ⇒ 面板空白（不报错）。注册点在 index.jsx，两处必须是同一个字面量。
+    //
+    // ★ 判据不钉注册语句的**字面写法**（`slots.register({ name: 'x' }` 一行式）。
+    //   0.93.0 给这个注册项补了 `inject` 工厂（宿主 conversation.content 的
+    //   onWorkspaceSelected 是必填项），注册自动从一行变成多行对象 —— 而「名字一致」
+    //   这件事本身一点没变。钉字面会把一次**正确的**改动判成红，逼着下一个人把
+    //   参数删掉去迁就测试。这里改成结构判据：注册项里的 `name` 值等于该插槽名。
     const index = readFileSync(join(clientDir, 'index.jsx'), 'utf8');
     const used = [...bookCompanion.matchAll(/renderSlot\('([^']+)'/g)].map((match) => match[1]);
     assert.deepEqual([...new Set(used)], ['npie-reader.chat']);
     for (const name of used) {
       assert.ok(index.includes(`'${name}'`), `index.jsx 里没有注册插槽 ${name}`);
-      // 还要在**插槽注册表**里出现，而不只是别的字符串里出现。
-      assert.ok(index.includes(`slots.register({ name: '${name}' }`), `插槽 ${name} 没有注册点`);
+      // 还要在**插槽注册表**里出现，而不只是别的字符串里出现：
+      // `slots.register(...)` 的实参对象里必须有一项 `name: '<该插槽名>'`，
+      // 且这一项就在那个 register 调用的括号范围内。
+      const registered = [...index.matchAll(/slots\.register\(\s*\{([\s\S]*?)\}\s*,\s*\w+\s*\)/g)]
+        .some((call) => new RegExp(`\\bname:\\s*'${name.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&')}'`).test(call[1]));
+      assert.ok(registered, `插槽 ${name} 没有注册点（slots.register 的实参里找不到 name: '${name}'）`);
     }
   });
 });

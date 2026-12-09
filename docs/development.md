@@ -104,9 +104,30 @@ node scripts/prune-catalog.mjs --apply       # 按计划裁剪内置目录（先
    判据是宿主安装树里 `interface SlotMap` / `interface SlotFactoryMap` 的声明正文，不是字符串 grep。
 2. **宿主 DOM 锚点 / CSS Module 类名片段** —— 选择器写错一个字，规则静默不生效。
 3. **`dsh.client.inject` 预加载清单** —— 包名拼错 ⇒ 某个能力时有时无。
-4. **版本声明纪律** —— `peerDependencies` 不得含 `@deepseek-ai/dsh-*`；`dsh.engines.dsh` 必须是宽松范围。
-   `engines.node` 声明**运行时**下限：`>=18`（来自 `AbortSignal.timeout` 的 17.3 与 `structuredClone` 的 17，
-   取 LTS 边界）。没有这个字段时，旧 Node 上的症状是「语法全过、API 不存在」，报错点离原因很远。
+4. **版本声明纪律** —— `peerDependencies` 不得含 `@deepseek-ai/dsh-*`；`engines.dsh`（**顶层**，不是
+   `dsh.engines.dsh`）必须覆盖当前实测基线 `>=0.2.3-alpha.4`。
+
+   ★ 位置这件事踩过一次（2026-12-09）：范围原本写在 `dsh.engines.dsh`，而宿主只读顶层 ——
+   `dsh-app-boot/lib/index.js:7990-7996`
+
+   ```js
+   const engines = Object.hasOwn(fields, "engines") ? objectOf$1(fields.engines, …) : {};
+   if (Object.hasOwn(engines, "dsh")) { … }
+   ```
+
+   搜遍宿主所有 `lib/*.js`，读 `dsh.engines` 的地方一个都没有 ⇒ 那条范围**从未参与过任何判断**，
+   写与不写等价。而契约脚本当时把它当硬规矩守着，把「写错了位置」固化成了「必须这样写」。
+   判据现在由 `test/host-contract.test.mjs` 用宿主自己的 `evaluatePluginCompatibility` 执行，
+   守卫脚本只核「顶层值与这里一致 + 嵌套层没有被留下」。
+
+   `engines.node` 声明**宿主基线**：`^24.22.3 || >=26.13.1`（升级指南 `v0.2.3-alpha.1/node-24-22-3`，
+   真机 Electron 内置 `v24.22.3`）。此前写 `>=18`，症状是用户在更老的 Node 上装得进去、
+   然后撞宿主自己的限制，报错来自宿主，看起来像宿主的问题。
+
+   `peerDependencies` 的 `react` / `react-dom` 是 `^19.3.1`：真机外壳提供 React 19.3
+   （升级指南 `v0.2.3-alpha.2/react-19-client-runtime`：「DSH 不再支持 React 18」）。
+   宿主兼容性检查只筛 `@deepseek-ai/dsh*`，`react` 不在范围内 ⇒ 声明错成 18 **也不会拒绝加载**，
+   唯一的信号来源是 `test/client-runtime-version.test.mjs`。
 5. **挂载行契约** —— `cordis.patch.yml` 的行 `name` 必须等于包名。
 6. **构建产物** —— 宿主产物会被**真的 `import()`**，并要求导出 `apply`（或 default）与 `inject`；
    ModuleLoader id 与包名一致；react 保持外置（否则会出现两份 react）。
