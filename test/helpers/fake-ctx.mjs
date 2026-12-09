@@ -129,19 +129,91 @@ export function createFakeContext(options = {}) {
     llm,
     agentDefaultModel,
     systemPrompt,
+    /**
+     * Cordis 事件面 —— 语义**照抄 alpha.4 真机**（2026-12-09 实测，不是照抄文档）：
+     *
+     *   emit order: a-ok,b-throw,c-ok                 ← 抛错者后面的监听器照样跑
+     *   caught: AggregateError | one or more listeners of event "probe" failed
+     *   async listener rejection made emit throw? false
+     *
+     * ★ 旧 mock 压根没有 `emit`/`on`。后果不是「少测一条」：alpha.4 的
+     *   `cordis-emit-error-isolation` 改动在这套模拟里**无法被测到**，
+     *   任何「按新行为写一个会失败的测试」都写不出来。
+     *
+     * ★ 真机的 handler 见 `cordis/lib/index.js`：
+     *   `emit(...args)`（:920）逐个 `Reflect.apply`，抛出的收集进 `errors`，
+     *   `isObject(result)` 时 `Promise.resolve(result).catch(error => hook.ctx.logger.error(error))`，
+     *   最后 `aggregate(name, errors)`（:816）—— 非空才 `throw new AggregateError(errors, 消息)`。
+     */
+    events: {
+      /** 每个事件的监听器表：`Map<event, Set<entry>>`。 */
+      hooks: new Map(),
+    },
+    on(name, callback) {
+      const hooks = ctx.events.hooks.get(name) ?? new Set();
+      const entry = { name, callback };
+      hooks.add(entry);
+      ctx.events.hooks.set(name, hooks);
+      return () => { hooks.delete(entry); };
+    },
+    emit(name, ...args) {
+      const hooks = [...(ctx.events.hooks.get(name) ?? [])];
+      const errors = [];
+      for (const entry of hooks) {
+        try {
+          const result = Reflect.apply(entry.callback, undefined, args);
+          // 真机判据是 isObject，不是 isPromise：返回对象就挂一个 catch，
+          // 让它不会变成 unhandledRejection。非对象（含 null/undefined）什么都不做。
+          if (result !== null && typeof result === 'object') {
+            Promise.resolve(result).catch((error) => ctx.logger.error(error));
+          }
+        } catch (error) {
+          errors.push(error);
+        }
+      }
+      if (errors.length === 0) return;
+      const label = typeof name === 'symbol' ? String(name) : `"${name}"`;
+      throw new AggregateError(errors, `one or more listeners of event ${label} failed`);
+    },
     get: (name) => services.get(name),
     reflect: {
-      get(name, required = true) {
-        const value = services.get(name);
-        if (value === undefined && required) throw new Error(`unknown service: ${name}`);
-        return value;
+      /**
+       * 真机语义：取不到**返回 undefined，不抛**。
+       *
+       * `cordis/lib/index.js:1195`
+       *   get(name, strict = true) { return getTraceable(this.ctx, this._getImpl(name, strict)?.value); }
+       *   _getImpl(...) { …; if (!impl) return; … }        ← 未提供就是 undefined
+       *
+       * ★ 旧 mock 在 `required=true` 时抛 `unknown service: …`，与真机不符。
+       *   症状：插件用 `ctx.reflect.get(name)` 做可选依赖时，真机上拿到 undefined 走
+       *   兜底分支，测试里却抛异常 —— 而错误信息（unknown service）指向的是
+       *   桩自己的判据，不是被测代码，排查会跑偏。
+       *
+       * `strict` 参数保留但不改变返回值：真机的 strict 只影响「提供者的 fiber 是否
+       * 已激活」，mock 里没有 fiber 概念（服务要么在表里要么不在）。
+       */
+      get(name, _strict = true) {
+        return services.get(name);
       },
       // 入口的 apply() 用 `ctx.reflect.provide('rss', service)` 注册服务，
       // 语义照抄 Cordis 的 ReflectService.provide（返回注销用的 disposer）。
+      /**
+       * ★ 重复注册要抛错 —— 真机行为：
+       *
+       *   cordis/lib/index.js:1252
+       *     if (this.store[key]) throw new Error(`service "${name}" has been registered at <…>`);
+       *
+       * 旧 mock 直接 `services.set` 覆盖，于是「两个插件抢同一个服务名」这种事故
+       * 在测试里会被静默吞掉：后注册的那个悄悄赢，前一个永远不知道自己被顶掉。
+       */
       provide(name, value) {
+        const existing = services.get(name);
+        if (existing !== undefined) {
+          throw new Error(`service "${name}" has been registered at <fake>（重复注册）`);
+        }
         services.set(name, value);
         state.provided.push({ name, value });
-        return () => services.delete(name);
+        return () => { if (services.get(name) === value) services.delete(name); };
       },
     },
     effect(fn, label) {

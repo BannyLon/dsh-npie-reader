@@ -13,6 +13,7 @@
  * 每条变异都先断言「替换真的发生了」—— 否则变异是空操作，测试会变成假绿。
  */
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -202,7 +203,11 @@ describe('check-host-contract guard', () => {
   });
 
   it('catches a pinned @deepseek-ai/dsh-* peer dependency', async () => {
-    const restore = await mutatePlugin('package.json', '"react": "^18.2.0"', '"react": "^18.2.0",\n    "@deepseek-ai/dsh-base": "^0.2.1-alpha.1"');
+    // ★ 锚点跟着 package.json 里当前声明的 react 范围走（peer 与 dev 两处同值）。
+    //   写成固定字面量会让「抬高 React 版本」这类正确改动把这条变异用例判成假红。
+    const current = JSON.parse(readFileSync(join(pluginRoot, 'package.json'), 'utf8')).peerDependencies.react;
+    const anchor = `"react": "${current}"`;
+    const restore = await mutatePlugin('package.json', anchor, `${anchor},\n    "@deepseek-ai/dsh-base": "^0.2.1-alpha.1"`);
     try {
       const { code, output } = runGuard();
       assert.equal(code, 1, output);
@@ -213,11 +218,14 @@ describe('check-host-contract guard', () => {
   });
 
   it('catches a pinned engines range', async () => {
-    const restore = await mutatePlugin('package.json', '">=0.1.2-alpha.2 || >=0.1.5-rc.2 || >=0.1.7-alpha.2"', '"0.2.1-alpha.1"');
+    // ★ 同上：锚点是当前声明的范围。这条要证明的是「把可满足的范围改成钉死版本会被抓」，
+    //   不是「范围值必须是历史上那串字」。
+    const declared = JSON.parse(readFileSync(join(pluginRoot, 'package.json'), 'utf8')).engines.dsh;
+    const restore = await mutatePlugin('package.json', `"dsh": "${declared}"`, '"dsh": "0.2.1-alpha.1"');
     try {
       const { code, output } = runGuard();
       assert.equal(code, 1, output);
-      assert.match(output, /dsh\.engines\.dsh 必须是宽松范围/);
+      assert.match(output, /engines\.dsh 必须是/);
     } finally {
       await restore();
     }

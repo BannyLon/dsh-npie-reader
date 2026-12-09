@@ -8,6 +8,7 @@ import { nativeChatBridge } from './native-chat.js';
 import { BRAND_TITLE } from './brand.js';
 import { ReaderIcon } from './ReaderPage.jsx';
 import { ReaderPanel } from './ReaderBoundary.jsx';
+import { createWorkspaceHandler } from './workspace-handler.js';
 
 const PLUGIN_ID = 'dsh-npie-reader';
 export const PANEL_ID = 'npie-reader';
@@ -231,7 +232,16 @@ function registerReader(ctx) {
     children: { 'npie-reader.chat': { kind: 'single', scope: 'session' } },
     inject: () => ({ api }),
   }, ReaderPanel));
-  ctx.slots.inject('npie-reader.chat', () => ctx.slots.register({ name: 'npie-reader.chat' }, NativeConversation));
+  ctx.slots.inject('npie-reader.chat', () => ctx.slots.register({
+    name: 'npie-reader.chat',
+    // ★ 注册项的 `inject` 工厂是插件把**闭包能力**交给组件的唯一正当通道：
+    //   组件拿到的是宿主的标准 props（只有 useXxx 与 renderSlot），上面没有 ctx，
+    //   所以「点 hero 那颗工作区 chip 要干什么」必须在这里算好、由 props 送进去。
+    //   宿主 `conversation.content` 的 `onWorkspaceSelected` 是必填项，宿主主对话
+    //   与子智能体侧栏用的都是 `ctx.uiWorkspace.openWorkspace` —— 同一个处理函数。
+    //   详细理由见 `workspace-handler.js` 顶部。
+    inject: () => ({ onWorkspaceSelected: createWorkspaceHandler(ctx) }),
+  }, NativeConversation));
   ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
     name: 'sidebar.panellist',
     id: PANEL_ID,

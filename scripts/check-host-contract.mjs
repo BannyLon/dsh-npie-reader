@@ -199,7 +199,25 @@ const OWNED_ATTRS = new Set([
 ]);
 
 
-const LOOSE_ENGINES = '>=0.1.2-alpha.2 || >=0.1.5-rc.2 || >=0.1.7-alpha.2';
+/**
+ * 版本声明的期望值 —— 与 `package.json` 的 **顶层** `engines.dsh` 逐字相同。
+ *
+ * ★ 为什么从 `dsh.engines.dsh` 搬到顶层（2026-12-09 实测）：宿主只读顶层。
+ *   `dsh-app-boot/lib/index.js:7990-7996`：
+ *
+ *     const engines = Object.hasOwn(fields, "engines") ? objectOf$1(fields.engines, …) : {};
+ *     if (Object.hasOwn(engines, "dsh")) { … }
+ *
+ *   搜遍宿主所有 `lib/*.js`，读 `dsh.engines` 的地方一个都没有。旧值
+ *   `'>=0.1.2-alpha.2 || >=0.1.5-rc.2 || >=0.1.7-alpha.2'` 写在嵌套层里，等于从未
+ *   参与过任何判断；而这条守卫把它当硬规矩守着，把「写错了位置」固化成「必须这样写」。
+ *
+ * ★ 值本身也从「永远成立的三段或」（`>=0.1.2` 已经涵盖后两段）改成有下界的
+ *   `>=0.2.3-alpha.4`：alpha.4 是本插件实测过的基线，更早的宿主没验过。
+ *   不写 `^0.2.3-alpha.4`：那会把 `0.3.0` 挡在门外，而内核小版本没有破坏性改动时
+ *   插件不该跟着改声明。上界交给「实测过才抬」这条纪律，不交给 semver 的 ^。
+ */
+const EXPECTED_ENGINES = '>=0.2.3-alpha.4';
 
 // ---------------------------------------------------------------------------
 // 工具
@@ -435,11 +453,24 @@ const dshPeers = Object.keys(pkg.peerDependencies ?? {}).filter((name) => name.s
 if (dshPeers.length > 0) {
   fail(`peerDependencies 里出现了 ${dshPeers.join(', ')} —— 内核升级重编号后会集体标「异常」（§6 硬性口径）`);
 }
-const engines = pkg.dsh?.engines?.dsh;
-if (engines !== LOOSE_ENGINES) {
-  fail(`dsh.engines.dsh 必须是宽松范围 "${LOOSE_ENGINES}"，当前是 "${engines}"`);
+/**
+ * ★ 读的是**顶层** `engines.dsh`，不是 `dsh.engines.dsh`（宿主只读前者，理由见
+ *   `EXPECTED_ENGINES` 的注释）。
+ * ★ 顺带把「嵌套层还留着一条」判红：留着它不会生效，但会让下一个人以为有约束，
+ *   而且两边一旦漂移，症状是「版本声明看着改了、行为没变」。
+ */
+const engines = pkg.engines?.dsh;
+if (engines !== EXPECTED_ENGINES) {
+  fail(`engines.dsh 必须是 "${EXPECTED_ENGINES}"（顶层，宿主才读），当前是 "${engines}"`);
 }
-if (errors.length === 0) pass('版本声明：无 dsh-* peer，engines 为宽松范围');
+if (pkg.dsh?.engines !== undefined) {
+  fail('dsh.engines 宿主从不读取（dsh-app-boot:7990 只读顶层 engines.dsh）—— 删掉它，别留一条假的版本约束');
+}
+const nodeEngines = pkg.engines?.node;
+if (typeof nodeEngines !== 'string' || !nodeEngines.includes('24.22.3')) {
+  fail(`engines.node 必须覆盖宿主基线 ^24.22.3 || >=26.13.1（v0.2.3-alpha.1/node-24-22-3），当前是 "${nodeEngines}"`);
+}
+if (errors.length === 0) pass('版本声明：无 dsh-* peer，顶层 engines.dsh 与宿主基线一致');
 
 // ---------------------------------------------------------------------------
 // 5. 挂载行契约
