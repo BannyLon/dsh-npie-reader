@@ -228,4 +228,28 @@ describe('备份文件：只留最近几份', () => {
     assert.equal(await exists(liveTmp), true, '刚写的 tmp 被删了 —— 可能正在保存');
     assert.ok(result.freed > 0);
   });
+
+  it('★ daily 滚动备份也要按份数清理（否则每天新增一份、目录只增不减）', async () => {
+    // `flush()` 现在每天留一份 `data.json.daily-<日期>`。如果 `pruneBackups` 只认
+    // `data.json.bak-`，这批文件就永远不会被回收 —— 一个只在后台慢慢长胖的目录，
+    // 几个月后用户才会发现。
+    const dir = join(root, 'daily-dir');
+    await mkdir(dir, { recursive: true });
+    const now = Date.now();
+    for (let i = 0; i < 20; i += 1) {
+      const path = join(dir, `data.json.daily-2026-11-${String(i + 1).padStart(2, '0')}`);
+      await writeFile(path, 'x'.repeat(100));
+      await utimes(path, new Date(now - (20 - i) * 60_000), new Date(now - (20 - i) * 60_000));
+    }
+
+    const measured = await measureBackups({ dataDir: dir, now });
+    assert.equal(measured.count, 20, 'measureBackups 必须把 daily 算进备份体积，否则 /cache 报的数字偏小');
+
+    const result = await pruneBackups({ dataDir: dir, keepDaily: 14, now });
+    const left = (await readdir(dir)).filter(name => name.startsWith('data.json.daily-'));
+    assert.equal(left.length, 14, `应该只剩 14 份，实际 ${left.length}`);
+    assert.ok(left.includes('data.json.daily-2026-11-20'), '最新那份必须留着');
+    assert.equal(left.includes('data.json.daily-2026-11-01'), false, '最旧那份必须清掉');
+    assert.ok(result.freed > 0);
+  });
 });

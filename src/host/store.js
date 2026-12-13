@@ -5,7 +5,7 @@
  * like the Obsidian plugin's own data.json.
  */
 import { constants } from 'node:fs';
-import { access, chmod, copyFile, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { access, chmod, copyFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { guardFs } from './disk-errors.js';
@@ -277,6 +277,18 @@ export class RssStore {
      *   拒绝覆盖」—— 修之前，那句话是**假的**。
      */
     this.corrupt = false;
+    /**
+     * `load()` 是否**成功跑完过**。
+     *
+     * ★ 这个标记挡的是一条与 `corrupt` 不同的路径，两者缺一不可：
+     *   `load()` 是异步的（`readFile` 至少一个 tick），而 `flush()` 可能在那之前
+     *   就被 `touch()` 触发。那一刻 `this.data` 还是构造函数里的 `defaults()`，
+     *   而 `corrupt` 也是 false ⇒ 闸门放行 ⇒ **把默认值写到用户的真实数据上**。
+     *   2026-12-13 那两次丢数据（16:34、16:50）都是这个形状：恢复好的 6.6MB 文件
+     *   被一个「还没加载完」的进程用 290 字节盖掉。
+     *   有了这个标记，加载完成前的任何写入一律丢弃；加载失败则由 `corrupt` 接管。
+     */
+    this.loaded = false;
     /** 坏在哪（只用于日志与界面提示，不参与判定）。 */
     this.corruptReason = '';
     /** 取证副本的路径（没能复制时是 undefined）。 */
@@ -317,6 +329,7 @@ export class RssStore {
       this.corrupt = false;
       this.corruptReason = '';
       this.quarantinedTo = undefined;
+      this.loaded = true;
     } catch (error) {
       if (error?.code !== 'ENOENT') {
         this.corrupt = true;
@@ -329,7 +342,34 @@ export class RssStore {
         this.quarantinedTo = await quarantineCopy(this.path).catch(() => undefined);
         throw new Error('dsh-npie-reader: cannot read saved data; refusing to overwrite it', { cause: error });
       }
+      // ★ ENOENT = 「文件不在」。这一支**不一定是新用户**：插件升级、误删、同步工具
+      //   挪走、崩溃后残留清理，都会让一个用过很久的用户变成 ENOENT。
+      //   原实现直接把内存设成 `defaults()` 就返回了 —— 看起来只是「这次读不到」，
+      //   但 `corrupt` 仍是 false ⇒ 下一次 `touch()`（用户点任意一下：翻页、收藏、
+      //   改设置）会把这份默认值**原子写回磁盘**，用户那份真实数据从此被 290 字节
+      //   的默认值取代，而且连一份备份都不留。2026-12-13 就是这样丢的：
+      //   data.json 变成逐字节等于 `defaults()` 的 290 字节文件。
+      //
+      //   所以这里区分两种 ENOENT：
+      //     · 目录里**没有任何** `data.json*` 痕迹 ⇒ 真·新用户，照旧静默建默认值。
+      //     · 有痕迹（`.bak-*` / `.corrupt-*`）⇒ 这是**丢过数据的老用户**。
+      //       不写盘（置 `corrupt`），并把这件事说出来，让界面/日志能告诉用户
+      //       「你的数据文件不见了，我找到了备份但没有自作主张恢复」。
+      const trace = await findDataTrace(this.path).catch(() => undefined);
+      if (trace !== undefined) {
+        this.corrupt = true;
+        this.corruptReason = `data.json 不存在，但发现了 ${trace}（可能是被误删或被同步工具挪走）`;
+        this.logger?.warn?.(
+          'dsh-npie-reader: %s；本次**不写盘**，默认值不会覆盖磁盘。'
+          + '要恢复，把那份备份改名回 data.json。',
+          this.corruptReason,
+        );
+        this.data = defaults();
+        return;
+      }
       this.data = defaults();
+      // 真·新用户：这就是「读完了，只是没有文件」，允许后续写盘。
+      this.loaded = true;
     }
   }
 
@@ -351,6 +391,13 @@ export class RssStore {
    *   放在这里，`dispose()` 天然安全：它照样被调用、照样什么都不做。
    */
   async flush() {
+    // ★ 没加载完就不许写：此刻 `this.data` 是构造函数的 `defaults()`，写出去就是
+    //   把用户的真实数据换成一份空壳。`reset()` 例外 —— 它本来就要写默认值，
+    //   而且它会自己把 `loaded` 置真（见下）。
+    if (!this.loaded) {
+      this.logger?.warn?.('dsh-npie-reader: 数据尚未加载完成，本次**不写盘**（避免默认值覆盖真实数据）。');
+      return;
+    }
     if (this.corrupt) {
       // 不抛：`touch()` 那条路是 `void …catch(()=>{})`，抛了也没人看得见；
       // 而 `dispose()` 在插件卸载路径上，抛出去只会变成一条噪音日志。
@@ -366,6 +413,21 @@ export class RssStore {
         //   过一遍 `guardFs` 之后，日志和（经路由层转发到界面的）文案都是人话。
         await guardFs(async () => {
           await mkdir(dirname(this.path), { recursive: true });
+          // ★ 写之前把**上一份真实数据**留一份滚动备份（每天至多一份）。
+          //
+          //   为什么必须有：`rename` 是原子的，但它也意味着「旧的 data.json 在这一
+          //   瞬间就没了」。此前唯一会留备份的是 `reset()`，而 `reset()` 在插件里
+          //   **没有任何调用者** —— 也就是说正常使用路径下，磁盘上永远只有一份
+          //   data.json，一次误写就无可挽回。2026-12-13 那次正是如此：用户只剩一份
+          //   两个月前的 `.bak-`，中间全部丢失。
+          //
+          //   按「天」而不是「每次写」：`flush()` 由 500ms 去抖驱动，一次阅读就会
+          //   写很多次；每次留一份会在几小时内灌满目录（`pruneBackups` 虽会清，但
+          //   清理本身也是成本）。一天一份足够救「昨天还是好的」这种最常见的场景。
+          await backupDaily(this.path).catch((error) => {
+            // 备份是加分项，不是闸门：备份失败不能连带让保存失败。
+            this.logger?.warn?.('dsh-npie-reader: 滚动备份失败（继续保存）：%s', String(error));
+          });
           const temp = `${this.path}.${process.pid}.tmp`;
           await writeFile(temp, JSON.stringify(this.data), { encoding: 'utf8', mode: 0o600 });
           await rename(temp, this.path);
@@ -598,6 +660,9 @@ export class RssStore {
     this.corrupt = false;
     this.corruptReason = '';
     this.quarantinedTo = undefined;
+    // reset 是用户明确要求「重来」，它要写的正是默认值 ⇒ 必须放行，
+    // 否则刚加的那道 `!loaded` 闸门会把它变成静默空操作。
+    this.loaded = true;
     await this.flush();
     return backup;
   }
@@ -626,6 +691,63 @@ async function quarantineCopy(path) {
   const to = join(dir, `${base}${stamp()}`);
   await copyFile(path, to);
   return to;
+}
+
+/**
+ * 每天至多留一份 `data.json.daily-<YYYY-MM-DD>`。
+ *
+ * ★ 与 `data.json.bak-*` 分开命名：`bak-` 是 `reset()` 的语义（「用户按了重来」），
+ *   而这份是「日常滚动」。混用会让 `pruneBackups` 的保留策略失去意义。
+ * ★ 同一天已经有一份就**不覆盖**：一天里最早那份才最接近「出事之前」的状态，
+ *   用当天最新的覆盖它，等于把最该救的那个版本冲掉。
+ * ★ 只在 `data.json` 存在且**不是空壳**时才复制：`flush()` 是从内存写的，如果磁盘
+ *   上已经是那份默认值，再备份它只是在固化错误。
+ *
+ * @returns 备份路径；没复制（当天已有 / 源不存在 / 空壳）时 undefined。
+ */
+async function backupDaily(path) {
+  let info;
+  try {
+    info = await stat(path);
+  } catch {
+    return undefined; // 首次写入，没有旧数据可备
+  }
+  // 空壳（< 1KB）基本就是 defaults()，不值得当成「可恢复的历史」留着。
+  if (!info.isFile() || info.size < 1024) return undefined;
+  const day = new Date().toISOString().slice(0, 10);
+  const to = join(dirname(path), `${basename(path)}.daily-${day}`);
+  try {
+    await access(to);
+    return undefined; // 当天已经有了，保留最早那份
+  } catch {
+    // 不存在，继续
+  }
+  await copyFile(path, to);
+  return to;
+}
+
+/**
+ * `data.json` 不见了时，查目录里有没有它**曾经存在过**的痕迹。
+ *
+ * ★ 判据是「同目录里有 `data.json.bak-*` 或 `data.json.corrupt-*`」：这两类文件
+ *   只可能由本插件的 `reset()` / `quarantineCopy()` 产出，真·新用户不会有。
+ *   只看 `data.json` 本身在不在，等于把「文件被删」和「从没用过」混成一种，
+ *   而那两件事的正确处置正好相反：前者必须拒绝写盘，后者必须建默认值。
+ *
+ * ★ 失败一律返回 undefined（= 当作没有痕迹）：这是 `load()` 的 catch 分支，
+ *   在这里再抛一个只会盖掉真正的病因（读不动目录时，读文件自然也读不动）。
+ *
+ * @returns 找到的痕迹文件名（用作日志/界面文案）；没有则 undefined。
+ */
+async function findDataTrace(path) {
+  const dir = dirname(path);
+  const base = `${basename(path)}.`;
+  const entries = await readdir(dir);
+  const hit = entries
+    .filter((name) => name.startsWith(base) && (name.includes('.bak-') || name.includes('.corrupt-')))
+    .sort()
+    .pop();
+  return hit;
 }
 
 /**
