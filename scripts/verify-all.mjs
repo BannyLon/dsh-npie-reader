@@ -90,6 +90,10 @@ const GATES = [
   { name: 'menu', script: 'scripts/check-menu-disabled.mjs', timeout: 2 * 60_000, why: '菜单禁用态' },
   { name: 'escape', script: 'scripts/check-escape-order.mjs', timeout: 2 * 60_000, why: 'Esc 层级顺序' },
   { name: 'mark-delete', script: 'scripts/check-mark-delete.mjs', timeout: 2 * 60_000, why: '划线删除的确认 / 撤销' },
+  // 0.92.1：持久化守卫。2026-12-13 的事故（data.json 被默认值覆盖两次、丢约 7 周数据）
+  // 没有任何测试会变红 —— 因为两个缺陷都是「没有读数就写数」，属于结构问题。
+  // 这条按形状静态扫所有整份读写自己数据文件的 store，新加的 store 自动被覆盖。
+  { name: 'store-guards', script: 'scripts/check-store-guards.mjs', timeout: 60_000, why: '持久化守卫：loaded 闸门 / ENOENT 区分 / 写前备份' },
   { name: 'pack', script: 'scripts/check-pack.mjs', timeout: 6 * 60_000, why: '打包守卫（运行时按路径找的文件都在包里）' },
 ];
 
