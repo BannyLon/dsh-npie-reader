@@ -12,7 +12,7 @@
  * ★ 读 PDF 字节**不在这里分片**（`readRange` 只是按闭区间读一段）：Range 语义、
  *   `Content-Range` 拼装都在 `library-routes.js` 那一层，两边各写一份必然漂移。
  */
-import { mkdir, open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { access, copyFile, mkdir, open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { guardFs } from './disk-errors.js';
 import { isPaperId, paperIdFromKey } from '../library.js';
@@ -118,6 +118,36 @@ function normalizePaper(raw, id) {
   };
 }
 
+/**
+ * 论文索引的当日备份 `papers.json.daily-<YYYY-MM-DD>`。
+ *
+ * ★ 与 `RssStore` 的 `backupDaily` 同构，但**不复用**：那个函数私有在 `store.js` 里、
+ *   绑死 `data.json` 的命名。抽公共函数的代价是要处理两边不同的「空壳判定」
+ *   （`data.json` 的默认值是 290 字节，`papers.json` 的空库是 35 字节），
+ *   抽出来反而更难读。两边各十行，各写各的。
+ * ★ 当天已有一份就不覆盖：最早那份最接近「出事之前」。
+ * ★ 源文件太小（< 1KB，基本是空库）就不备 —— 备份它只是固化一个空壳。
+ */
+async function backupDailyPaper(path) {
+  let info;
+  try {
+    info = await stat(path);
+  } catch {
+    return undefined; // 首次写入，没有旧数据可备
+  }
+  if (!info.isFile() || info.size < 1024) return undefined;
+  const day = new Date().toISOString().slice(0, 10);
+  const to = `${path}.daily-${day}`;
+  try {
+    await access(to);
+    return undefined; // 当天已有
+  } catch {
+    // 不存在，继续
+  }
+  await copyFile(path, to);
+  return to;
+}
+
 export class PaperStore {
   /**
    * @param {{ path?: string, dir?: string, log?: (message: string) => void }} [options]
@@ -182,9 +212,29 @@ export class PaperStore {
   /** 原子写：临时文件 + rename，串行。 */
   async save() {
     if (this.corrupt) return this.data;
+    // ★ 必须等读盘完成再写。
+    //
+    //   构造期就发起了 `this.ready = this.load()`，而调用方不一定等过它。
+    //   如果不 await 就写：`load()` 里那句 `this.data = { ...papers, ...this.data.papers }`
+    //   会在写盘之后才执行，把刚写进去的条目用盘上的旧内容整体盖掉 ——
+    //   症状是「导入提示成功、列表里没有」，且只在冷启动后第一次操作时出现。
+    //   上面 `load()` 的注释早就写了「写方法还会 await this.ready」，但代码里漏了；
+    //   2026-12-13 加静态检查时才发现。读方法那边（6 处）一直是有的。
+    await this.ready.catch(() => {});
     this.saving = this.saving.catch(() => {}).then(async () => {
       await guardFs(async () => {
         await mkdir(dirname(this.path), { recursive: true });
+        // ★ 整份索引替换前留一份当日备份。
+        //
+        //   `rename` 是原子的，但它也意味着「旧的 papers.json 在这一瞬间就没了」。
+        //   论文库是**不可再生**的（用户自己攒的 PDF、标签、笔记关联），删了没法重扫，
+        //   所以这里比 `data.json` 更该有备份。2026-12-13 那次 `data.json` 事故的
+        //   教训就是「只留一份、写坏就没了」；这个文件此前一直是裸奔状态。
+        //
+        //   每天至多一份，当天已有不覆盖（最早那份最接近「出事之前」）。
+        await backupDailyPaper(this.path).catch((error) => {
+          this.log(`[论文] 写前备份失败（继续保存）：${error?.message ?? error}`);
+        });
         const temp = `${this.path}.${process.pid}.tmp`;
         await writeFile(temp, JSON.stringify(this.data), { encoding: 'utf8', mode: 0o600 });
         await rename(temp, this.path);

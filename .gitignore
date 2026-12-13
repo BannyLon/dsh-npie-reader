@@ -23,3 +23,7 @@ probe-*/
 # （不是上面的 `test/.tmp/`），跑完不保证清干净。实测攒到 133 个目录 / 9.3 MB，
 # 而且会被 `git status` 列成未跟踪 —— 一个 `git add -A` 就把 9 MB 残渣提交进去。
 tmptest/
+# 本地 Agent 的工作区记忆（本项目日记 / 长期笔记）。
+# 是本机会话产物、不是项目文件；仓库是 PUBLIC，一个 `git add -A` 就会把内部
+# 笔记推上去。需要共享的结论应写进 docs/ 或 CHANGELOG.md，而不是这里。
+.workbuddy/

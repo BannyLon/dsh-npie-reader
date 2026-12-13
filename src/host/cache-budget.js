@@ -42,6 +42,16 @@ export const CACHE_LIMITS = Object.freeze({
   digestBytes: 512 * 1024 * 1024,
   /** `data.json.bak-*` 保留几份。一次清理一份，留 5 份足够回溯，再多只是占地方。 */
   backupCount: 5,
+  /**
+   * `data.json.daily-*` 保留几份（默认 14 天）。
+   *
+   * ★ 与 `backupCount` 分开：那 5 份是 `reset()` 留下的、粒度是「事件」；这份是
+   *   每天自动滚动、粒度是「天」。混用同一个数字会让其中一边明显不合理
+   *   （5 天太短、或者说 5 次重置太多）。
+   * ★ 2 周足够覆盖「这两周内某天还是好的」这种最常见的误删场景，而 14 份 × 通常
+   *   几 MB 是可接受的；不设上限则这个目录会无限增长。
+   */
+  dailyBackupCount: 14,
   /** 孤立的 `data.json.<pid>.tmp` 超过这个年龄就当垃圾（正常写入只活几毫秒）。 */
   orphanTmpMs: 60 * 60 * 1000,
 });
@@ -268,7 +278,9 @@ export async function measureBackups({ dataDir, now = Date.now(), orphanTmpMs = 
   let count = 0;
   let orphans = 0;
   for (const name of names) {
-    const isBackup = /^data\.json\.bak-/.test(name);
+    // `.daily-*` 也算备份：它是 `flush()` 每天自动留的那一份。漏掉它，`GET /cache`
+    // 报出的「备份占了多少」就会系统性偏小 —— 而那个数字正是用户判断「要不要清」的依据。
+    const isBackup = /^data\.json\.bak-/.test(name) || /^data\.json\.daily-/.test(name);
     const isOrphanTmp = /^data\.json\.[^.]*\.tmp$/.test(name);
     if (!isBackup && !isOrphanTmp) continue;
     const info = await stat(join(dataDir, name)).catch(() => null);
@@ -322,12 +334,14 @@ export async function clearRecomputable({ digestsDir, log = () => {} } = {}) {
  *   文件会让那次保存失败，所以宁可多留一小时。
  */
 export async function pruneBackups({
-  dataDir, keep = CACHE_LIMITS.backupCount, orphanTmpMs = CACHE_LIMITS.orphanTmpMs,
+  dataDir, keep = CACHE_LIMITS.backupCount, keepDaily = CACHE_LIMITS.dailyBackupCount,
+  orphanTmpMs = CACHE_LIMITS.orphanTmpMs,
   now = Date.now(), log = () => {},
 } = {}) {
   if (typeof dataDir !== 'string' || dataDir === '') throw new TypeError('cache-budget: 需要 dataDir');
   const names = await readdir(dataDir).catch(() => []);
   const backups = [];
+  const dailies = [];
   const orphans = [];
   for (const name of names) {
     const full = join(dataDir, name);
@@ -337,15 +351,27 @@ export async function pruneBackups({
       backups.push({ full, size: info.size, at: info.mtimeMs });
       continue;
     }
+    // ★ `.daily-` 必须在这里被认领，否则它**永远不会**被清理：下面那条 `bak-` 正则
+    //   匹配不到它，而 `flush()` 每天都会新增一份 ⇒ 目录只增不减。
+    if (/^data\.json\.daily-/.test(name)) {
+      dailies.push({ full, size: info.size, at: info.mtimeMs });
+      continue;
+    }
     if (/^data\.json\.[^.]*\.tmp$/.test(name) && now - info.mtimeMs > orphanTmpMs) {
       orphans.push({ full, size: info.size });
     }
   }
 
   backups.sort((a, b) => b.at - a.at);
+  dailies.sort((a, b) => b.at - a.at);
   let freed = 0;
   const removed = [];
   for (const item of backups.slice(Math.max(0, keep))) {
+    await rm(item.full, { force: true }).catch(() => {});
+    freed += item.size;
+    removed.push(item.full);
+  }
+  for (const item of dailies.slice(Math.max(0, keepDaily))) {
     await rm(item.full, { force: true }).catch(() => {});
     freed += item.size;
     removed.push(item.full);

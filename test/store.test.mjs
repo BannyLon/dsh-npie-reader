@@ -174,6 +174,110 @@ describe('load', () => {
     assert.equal(siblings.length, 1, `只该有一份取证副本，实得 ${JSON.stringify(siblings)}`);
   });
 
+  it('★ 守卫：load() 还没跑完时，flush() 绝不许把默认值写到真实数据上', async () => {
+    // 2026-12-13 的第二次事故：把 6.6MB 的真实数据恢复好之后，17:01 又变回 290 字节。
+    // 原因是 `load()` 是异步的，而 `touch()` 可能在它之前就触发 `flush()`：
+    // 那一刻 `this.data` 还是构造函数里的 `defaults()`，`corrupt` 也是 false
+    // ⇒ 闸门放行 ⇒ 用户的真实数据被一份空壳盖掉。
+    const path = dataFilePath();
+    await mkdir(dirname(path), { recursive: true });
+    const original = JSON.stringify({
+      subscriptions: [{ id: 'feed:a', url: 'https://a.example/f', name: 'A' }],
+      read: Object.fromEntries(Array.from({ length: 300 }, (_, i) => [`feed:k${i}`, i])),
+    });
+    await writeFile(path, original, 'utf8');
+
+    const store = newStore();
+    // 故意**不** await load()：模拟「插件刚起来、load 还在读盘，别的代码先写了」
+    store.markRead(['feed:early'], true);
+    await store.flush();
+
+    assert.equal(await readFile(path, 'utf8'), original, '★ 加载完成前的写入必须被丢弃，磁盘上一个字节都不许变');
+
+    // 加载完成之后写入正常放行
+    await store.load();
+    store.markRead(['feed:late'], true);
+    await store.flush();
+    const after = JSON.parse(await readFile(path, 'utf8'));
+    assert.ok(after.read['feed:late'], '加载完成后的写入必须生效');
+  });
+
+  it('★ 守卫：reset() 不受「加载完成」闸门影响（用户点重来必须真的重来）', async () => {
+    // 反向对照：上一条加的闸门不能把 reset() 变成静默空操作。
+    const path = dataFilePath();
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, JSON.stringify({ subscriptions: [{ id: 'feed:a', url: 'https://a.example/f' }] }), 'utf8');
+
+    const store = newStore();
+    await store.load();
+    await store.reset();
+
+    const now = JSON.parse(await readFile(path, 'utf8'));
+    assert.deepEqual(now.subscriptions, [], 'reset 之后盘上必须是默认值');
+  });
+
+  it('★ 守卫：data.json 被删掉但有备份痕迹时，绝不静默写回默认值', async () => {
+    // 2026-12-13 的真实事故：用户的 data.json 变成逐字节等于 defaults() 的 290 字节。
+    // 机制是这一支 —— 文件不在（ENOENT）时内存被设成 defaults() 且 corrupt 仍为 false，
+    // 之后任意一次 touch()（翻页/收藏/改设置）就把这份默认值原子写回磁盘，
+    // 用户那份真实数据从此消失，连备份都没有。
+    //
+    // 判据：同目录里存在 data.json.bak-* ⇒ 这是丢过数据的老用户，不是新用户。
+    const path = dataFilePath();
+    await mkdir(dirname(path), { recursive: true });
+    // 只留备份痕迹，data.json 本身不存在（模拟被误删 / 被同步工具挪走）
+    await writeFile(`${path}.bak-2026-10-21T20-35-33-pre-backfill`, JSON.stringify({
+      subscriptions: [{ id: 'feed:a', url: 'https://a.example/f', name: 'A' }],
+    }), 'utf8');
+
+    const store = newStore();
+    await store.load();
+
+    assert.equal(store.corrupt, true, '有备份痕迹的 ENOENT 必须置 corrupt，否则后续写入拦不住');
+    assert.match(store.corruptReason, /bak-/, '原因里要点名找到的那份痕迹');
+
+    // 关键：触发一次 touch()，确认磁盘上**没有**长出默认值文件
+    store.touch();
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    assert.equal(existsSync(path), false, '★ 绝不能把默认值写到磁盘上（这就是丢数据的那个动作）');
+  });
+
+  it('★ 守卫：真·新用户（目录里没有任何痕迹）仍然静默建默认值', async () => {
+    // 反向对照：上一条不能把「第一次装插件」也判成事故，否则新用户每次启动都报错。
+    const store = newStore();
+    await store.load();
+    assert.equal(store.corrupt, false, '没有任何痕迹时不该置 corrupt');
+    assert.deepEqual(store.data.subscriptions, []);
+  });
+
+  it('★ 守卫：每次 flush 之前留一份当天滚动备份（每天至多一份）', async () => {
+    // 此前唯一留备份的是 reset()，而 reset() 在插件里没有任何调用者 ⇒
+    // 正常使用路径下磁盘上永远只有一份 data.json，一次误写就无可挽回。
+    const path = dataFilePath();
+    await mkdir(dirname(path), { recursive: true });
+    // 造一份「真实数据」（>1KB，避开空壳判定）
+    const original = JSON.stringify({
+      subscriptions: [{ id: 'feed:a', url: 'https://a.example/f', name: 'A' }],
+      read: Object.fromEntries(Array.from({ length: 200 }, (_, i) => [`feed:k${i}`, i])),
+    });
+    await writeFile(path, original, 'utf8');
+
+    const store = newStore();
+    await store.load();
+    store.markRead(['feed:new'], true);
+    await store.flush();
+
+    const day = new Date().toISOString().slice(0, 10);
+    const daily = `${path}.daily-${day}`;
+    assert.ok(existsSync(daily), `必须留下当天的滚动备份：${daily}`);
+    assert.equal(await readFile(daily, 'utf8'), original, '滚动备份必须是写入前的旧内容');
+
+    // 同一天第二次写不再覆盖它 —— 最早那份才最接近「出事之前」的状态
+    store.markRead(['feed:newer'], true);
+    await store.flush();
+    assert.equal(await readFile(daily, 'utf8'), original, '同一天的第二份不许冲掉第一份');
+  });
+
   it('★ 守卫：reset() 是唯一允许覆盖的路径，覆盖前必须先备份', async () => {
     const path = dataFilePath();
     await mkdir(dirname(path), { recursive: true });
