@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.93.0 — 2026-12-13（未发布）
+
+> 基线 commit `be1fabb`（v0.92.0）。本版只动「本机识别」这一档，不改其它功能。
+
+### 本机识别多一个模型：Cohere Transcribe 2 Nano
+
+引擎 `ASR_ENGINE.version` 0.8.54 → **0.8.58**（`cohere_v2` 后端 0.8.57 才有；0.8.58 又给了 Metal 解码提速 20–30%、`--hotwords`、全静音不再编句子）。
+
+- `ASR_MODELS` 每项加 `family`：原三项 `whisper`，新增 `cohere-nano`（`family: 'cohere_v2'`，504 MB，`base` 指向 `cstr/cohere-transcribe-2.0-nano-GGUF`）。`DEFAULT_MODEL_ID` 不变（仍是 `small`）。
+- `ensureModel` 的地址改成 `modelUrl(model)`（`${model.base ?? ASR_MODEL_BASE}${model.file}`）。写死公共基址会让新模型 404。
+- `recognizeSlice` 收 `family` 与 `hotwords`：`whisper` 那条**一个参数都没改**；`cohere_v2` 走 `-osrt` + `--hotwords` + `--transcript-mode clean`，**不传 `--prompt`**，并用新增的 `parseSrt` 读结果。调用方（`service.js` 的 `runTranscription`）按模型记录把 `family`/`hotwords` 一起传下去。
+- 新增 `buildHotwords`：按标点、空格、汉字↔拉丁字母边界切词，逗号拼接、去重、封顶 24 个。
+
+### 为什么改参数、改读法（都是实测，不是口味）
+
+2026-12-13 在 M2 Pro 上跑硅谷101 E263（`crispasr` 0.8.58 + `cohere-transcribe-2-nano-q8_0.gguf`，16 kHz 单声道）：
+
+- `-ot`/`-d` 有效：`-ot 300000` 的首段 `offsets.from = 300000`，SRT 首条 `00:05:00,000`。
+- **`-sp` 对 `-oj` 无效、对 SRT 有效**：同一个 `-sp`，`-oj` 的 `transcription` 永远是 1 条（5 分钟），SRT 是 31 条（正好等于文本里的 31 个句号）。所以 cohere_v2 改读 SRT。
+- `-ojf` 的 `words` 有 10 ms 精度，但**不含标点**、**逐字缺字约 6%**（1574 vs 1670 字），不能当断句依据。
+- `--prompt` **被逐字节忽略**（带与不带 SHA 相同）；`--hotwords` 默认档对文本**零改变**，`--hotwords-boost 5` 会让「闭源」连吐 86 次并出乱码 ⇒ 只传热词、不设 boost。
+- 输出是简体（繁体专属字 0 个）；标点混排（半角逗号 / 全角句号）。
+- 速度 4.1–4.2 秒 / 5 分钟片（≈73× 实时），首次调用 11.4 秒（编译 Metal 管线），峰值内存 1.07 GB。
+- 不开 `--vad`：模型页明确说加了 VAD 错误率上升、长音频速度减半。
+
+### 判据
+
+- `npm run verify`：10 项门禁全过；`npm test` 4406/4406 通过（新增 11 条：`parseSrt` 4、`buildHotwords` 3、模型表 2、cohere 参数 2）。
+- 端到端：`recognizeSlice(family: 'cohere_v2')` 跑真实引擎 + 模型，5 分钟片出 31 段，首段 300 s、单调不倒退、最长 187 字。
+
+### 未做
+
+- 未合并到 `main`、未发布 npm、未改 `DEFAULT_MODEL_ID`、未加 VAD、未加繁转简、未在界面加模型选择器（`catalog` 已暴露，选择器仍是旧的那一条）。
+
 ## 0.92.0 — 2026-11-26
 
 > 基线 commit `3d9d396`（v0.91.0）。本版为**发布元数据版**：不改功能代码，不改周报状态（维持撤下）。

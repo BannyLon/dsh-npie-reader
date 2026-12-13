@@ -26,6 +26,30 @@
  *
  * ★ 为什么一定要切片：一集 1–3 小时，整段识别要十几分钟。做成一个调用的话，
  *   界面在十几分钟里没有任何进展可显示，用户分不清「在跑」与「卡死」，也没法停。
+ *
+ * ── 两族模型，两条取时间轴的路径（0.93.0） ─────────────────────────────
+ *
+ * 引擎从 0.8.54 升到 0.8.58，多出一个 Cohere Transcribe 2 Nano（后端 `cohere_v2`）。
+ * 它带来的好处是**原生逐词时间戳**（10 ms 网格），不再像 Qwen3-ASR 那样按字数摊。
+ * 但它的输出格式与 whisper 不同，实测（2026-12-13，硅谷101 E263，第 300–600 秒这段）：
+ *
+ *   ① `-oj` 的 `transcription` 永远只有 **1 条**，加不加 `-sp` 都一样（5 分钟一片 → 1 条）；
+ *   ② 同一个 `-sp` 对 **SRT 输出有效**：无 `-sp` 1 条，有 `-sp` 31 条，正好等于文本里的
+ *      31 个句号；31 句最长 187 字、平均 58 字、时间轴单调不倒退；
+ *   ③ `-ojf` 的 `words` 有 10 ms 精度，但**不含标点**，且**逐字缺字约 6%**
+ *      （1574 字 vs 去标点后 1670 字，「数据库」只剩「数据」）—— 拿它断句会既丢标点又丢字。
+ *   ⇒ 所以 cohere_v2 走 `-osrt -sp`，解析 SRT；whisper 那条一个字都不改。
+ *
+ * ★ `--hotwords` 实测（同一段音频，四种写法：逗号、空格、`--hotwords-file`、显式
+ *   `--backend cohere_v2`）：**默认档对文本零影响**，只有 10–20 ms 的时间戳抖动；
+ *   `--hotwords-boost 3` 只修回 1 处（数据壶→数据湖）；`--hotwords-boost 5` **退化**，
+ *   同一句「闭源」连吐 86 次并出现乱码。所以这里只传 hotwords、不碰 boost。
+ *
+ * ★ `--prompt` 对 cohere_v2 **逐字节被忽略**（带与不带 SHA 相同），所以那条路不传；
+ *   `--transcript-mode clean` 只删句首语气词（「呃,」→「」），时间戳抖 10–30 ms。
+ *
+ * ★ **0.8.58 的引擎目录名带版本号**，老用户会自动重下一次 19.4 MB 的引擎包
+ *   （落地 47 MB，旧版 27 MB）—— 这是有意的：同一个目录里放两代二进制无法区分。
  */
 
 import { spawn } from 'node:child_process';
@@ -37,8 +61,10 @@ import { dirname, join } from 'node:path';
 /** 引擎版本与下载地址。改版本就换一个 release tag，别用 latest（结果会漂）。 */
 export const ASR_ENGINE = Object.freeze({
   name: 'CrispASR',
-  version: '0.8.54',
-  /** macOS arm64 包（含 crispasr 可执行文件与 libc2pa_c.dylib）。 */
+  // 0.8.57 才加 cohere_v2；0.8.58 又给了 Metal 解码提速 20–30%、--hotwords 与
+  // 全静音不再编句子，所以目标钉在 0.8.58，不用 0.8.54。
+  version: '0.8.58',
+  /** macOS arm64 包（含 crispasr 可执行文件与 libc2pa_c.dylib）。0.8.58 资产名未变。 */
   asset: 'crispasr-macos-arm64.tar.gz',
 });
 
@@ -62,14 +88,22 @@ export const ASR_MODEL_BASE = 'https://hf-mirror.com/ggerganov/whisper.cpp/resol
 /**
  * 可选的模型。`sizeMb` 是下载体积（不是内存占用）。
  *
+ * ★ `family` 是**后端的名字**（CrispASR 的 `--backend` 口径），不是「模型家族」这种
+ *   泛称：它决定 `recognizeSlice` 拼哪一套参数、读哪种输出文件。加模型一定要填，
+ *   漏填会掉进 whisper 分支，表现为「引擎退出码 0 但读不到 JSON」。
+ *
  * ★ 默认 `small`：`base` 对中文明显不够用（实测把「HF0」听成「HFZERO」、
  *   「球季」听成「球计」）。`small` 只多 40 MB，中文准确率高一档。
  * ★ `turbo` 是「准但慢」的选项：一小时音频在 M 系列上约 3–5 分钟（subcast 实测），
  *   适合愿意等的人。
+ * ★ `cohere-nano` 是 0.93.0 新加的一族：原生 10 ms 逐词时间戳（whisper 靠 `-sp` 切句、
+ *   Qwen 只能按字数摊）。它**不吃 prompt**、也**不该在前面加 VAD**（模型页明确说
+ *   加了 VAD 错误率会上升、长音频速度减半），所以参数集与 whisper 不同。
  */
 export const ASR_MODELS = Object.freeze([
   {
     id: 'base',
+    family: 'whisper',
     name: 'Whisper base',
     file: 'ggml-base.bin',
     sizeMb: 142,
@@ -77,6 +111,7 @@ export const ASR_MODELS = Object.freeze([
   },
   {
     id: 'small',
+    family: 'whisper',
     name: 'Whisper small（推荐）',
     file: 'ggml-small-q5_1.bin',
     sizeMb: 181,
@@ -84,10 +119,21 @@ export const ASR_MODELS = Object.freeze([
   },
   {
     id: 'turbo',
+    family: 'whisper',
     name: 'Whisper large-v3-turbo',
     file: 'ggml-large-v3-turbo-q5_0.bin',
     sizeMb: 547,
     note: '最准，一小时音频约 5–8 分钟',
+  },
+  {
+    id: 'cohere-nano',
+    family: 'cohere_v2',
+    name: 'Cohere Transcribe 2 Nano',
+    file: 'cohere-transcribe-2-nano-q8_0.gguf',
+    // ★ 这一个模型不在 whisper.cpp 的仓库里，必须自带下载源。
+    base: 'https://hf-mirror.com/cstr/cohere-transcribe-2.0-nano-GGUF/resolve/main/',
+    sizeMb: 504,
+    note: '自带逐词时间戳；中英夹杂时不如 2B',
   },
 ]);
 
@@ -332,6 +378,17 @@ export async function ensureEngine({ dataDir, log = () => {}, onProgress, signal
   return dirs.engineBin;
 }
 
+/**
+ * 模型下载地址。
+ *
+ * ★ 不能写死 `ASR_MODEL_BASE`：从 0.93.0 起模型不止来自 whisper.cpp 一个仓库
+ *   （Cohere 的 GGUF 在 `cstr/cohere-transcribe-2.0-nano-GGUF`）。写成常量拼接，
+ *   新模型会 404，而错误信息只会说「下载失败：HTTP 404」—— 用户看不到是哪个仓库。
+ */
+export function modelUrl(model) {
+  return `${model?.base ?? ASR_MODEL_BASE}${model?.file ?? ''}`;
+}
+
 /** 确保某个模型在插件目录里；返回模型路径。 */
 export async function ensureModel({ dataDir, modelId, log = () => {}, onProgress, signal } = {}) {
   const dirs = pluginDirs(dataDir);
@@ -344,7 +401,7 @@ export async function ensureModel({ dataDir, modelId, log = () => {}, onProgress
   if (existing) return existing.path;
   await mkdir(dirs.modelsDir, { recursive: true });
   log(`[识别] 下载模型 ${model.file}（${model.sizeMb} MB）`);
-  await fetchToFile(`${ASR_MODEL_BASE}${model.file}`, path, { onProgress, signal });
+  await fetchToFile(modelUrl(model), path, { onProgress, signal });
   return path;
 }
 
@@ -420,6 +477,38 @@ export function buildPrompt({ title = '', show = '', language = 'zh' } = {}) {
 }
 
 /**
+ * 给 cohere_v2 用的热词表（`--hotwords`，**逗号分隔**，实测可用的写法）。
+ *
+ * ★ 为什么不能直接把 `buildPrompt` 那一段塞进去：Cohere 不吃自由提示词
+ *   （实测带与不带 `--prompt`，输出 SHA 完全相同），它的专名偏置只有这张表。
+ *   而那张表要的是「词」，不是句子 —— 把「以下是普通话的句子，用简体中文转写。」
+ *   拆成词，等于给解码器喂十六个毫不相干的候选。
+ * ★ 所以按标点与空格把节目名和标题切成词，长度 2–24 字，去重、封顶 24 个。
+ *   切出来的「E263」「CTO」这类噪声留在里面无害：不设 boost 时它只影响概率分布，
+ *   实测（默认档）对文本零改变；设了 boost 才会把「闭源」连吐 86 次。
+ */
+export function buildHotwords({ title = '', show = '', limit = 24 } = {}) {
+  const pieces = `${String(show ?? '')}\n${String(title ?? '')}`
+    // ★ 中英之间没有空格（「对话OceanBase」「AI投资」），只按标点切会粘成
+    //   「对话OceanBase」这种既不是中文词也不是英文名的片段，解码器无从对齐。
+    //   只在**汉字 ↔ 拉丁字母**之间断，数字不参与（否则「硅谷101」会被腰斩成「硅谷」「101」）。
+    .replace(/([\u4e00-\u9fff])([A-Za-z])/g, '$1\n$2')
+    .replace(/([A-Za-z])([\u4e00-\u9fff])/g, '$1\n$2')
+    .split(/[｜|/:：,，、·—–\-()（）【】\[\]《》〈〉“”"'!！?？;；\s]+/);
+  const seen = new Set();
+  const out = [];
+  for (const piece of pieces) {
+    const word = piece.trim();
+    if ([...word].length < 2 || [...word].length > 24) continue;
+    if (seen.has(word)) continue;
+    seen.add(word);
+    out.push(word);
+    if (out.length >= limit) break;
+  }
+  return out.join(',');
+}
+
+/**
  * 识别器 JSON → 段落。
  *
  * CrispASR / whisper.cpp 的 `-oj` 形状相同：`{ transcription: [{ offsets: { from, to }, text }] }`，
@@ -444,6 +533,39 @@ export function parseRecognizerJson(raw) {
     out.push({
       start: Math.max(0, from / 1000),
       end: Math.max(0, (Number.isFinite(to) ? to : from + 1200) / 1000),
+      text,
+    });
+  }
+  return out;
+}
+
+/**
+ * SRT → 段落。cohere_v2 专属（见文件头「两族模型，两条取时间轴的路径」）。
+ *
+ * ★ 为什么不复用 `parseRecognizerJson`：cohere_v2 的 `-oj` JSON **永远只有一条**
+ *   （5 分钟一片也是 1 条，`-sp` 对它无效），而分句时间戳只出现在 SRT/VTT 里。
+ *   实测 5 分钟 31 条、最长 187 字、单调不倒退 —— 这正是字幕要的形状。
+ * ★ 起始时间必须按 SRT 里的绝对值读，不要自己加 `-ot`：引擎已经把偏移算进去了
+ *   （实测 `-ot 300000` 的首条是 `00:05:00,000`），再加一遍就是偏移翻倍。
+ * ★ 用 `\n{2,}` 分块而不是「按行读第四条」：cue 文本可能折行，按固定行号取会把
+ *   第二行当成下一条的序号，随后整条字幕错位。这里先找时间行、再把它之后的行
+ *   全部当文本，折行也能收进来。
+ */
+export function parseSrt(raw) {
+  const TIME = /(\d{1,3}):(\d{2}):(\d{2})[,.](\d{1,3})\s*-->\s*(\d{1,3}):(\d{2}):(\d{2})[,.](\d{1,3})/;
+  const seconds = (h, m, s, ms) => Number(h) * 3600 + Number(m) * 60 + Number(s) + Number(String(ms).padEnd(3, '0')) / 1000;
+  const out = [];
+  for (const block of String(raw ?? '').replace(/\r/g, '').split(/\n{2,}/)) {
+    const lines = block.split('\n');
+    const index = lines.findIndex((line) => TIME.test(line));
+    if (index < 0) continue;
+    const match = TIME.exec(lines[index]);
+    // SRT 里偶尔有 `<i>…</i>` 这类排版标签；去掉，别让标签变成字幕正文。
+    const text = lines.slice(index + 1).join(' ').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+    if (text === '') continue;
+    out.push({
+      start: seconds(match[1], match[2], match[3], match[4]),
+      end: seconds(match[5], match[6], match[7], match[8]),
       text,
     });
   }
@@ -490,11 +612,29 @@ export function cleanCues(cues) {
  *
  * ★ 每片都新起一个进程（不是常驻服务）：模型加载虽然要多花一两秒，但换来的是
  *   「崩一片不影响整集」与「随时能停」—— 常驻进程崩了要整集重来。
+ *
+ * ★ 两族模型参数不同（`family` 决定）：
+ *   · `whisper`：`-oj` + `--prompt`，一个字都不改（0.82.0 起的老路径）。
+ *   · `cohere_v2`：`-osrt` + `--hotwords`，**不传 `--prompt`**（实测被逐字节忽略）。
+ *     走 SRT 的理由见文件头：同一条 `-sp` 在 `-oj` 的 JSON 里不生效（永远 1 条），
+ *     在 SRT 里才切句（5 分钟 31 条）。
  */
 export async function recognizeSlice({
-  bin, model, wav, startMs = 0, durationMs = SLICE_MS, language = 'zh', prompt = '', threads = 0, signal, outDir,
+  bin,
+  model,
+  family = 'whisper',
+  wav,
+  startMs = 0,
+  durationMs = SLICE_MS,
+  language = 'zh',
+  prompt = '',
+  hotwords = '',
+  threads = 0,
+  signal,
+  outDir,
 } = {}) {
   const outBase = join(outDir, `slice-${Math.round(startMs / 1000)}`);
+  const cohere = family === 'cohere_v2';
   // ★ 引擎不会替我们建目录：目录不存在时它安静地不写文件，随后「读不到 JSON」
   //   会被误报成「识别结果是空的」。先建，让失败点落在真正的原因上。
   await mkdir(outDir, { recursive: true });
@@ -504,19 +644,30 @@ export async function recognizeSlice({
     '-l', language,
     '-ot', String(Math.max(0, Math.round(startMs))),
     '-d', String(Math.max(1000, Math.round(durationMs))),
-    '-oj', '-of', outBase,
+    cohere ? '-osrt' : '-oj', '-of', outBase,
     // ★ `-sp`（按句末标点切行）必须加：不加时引擎会把一整片 5 分钟吐成**一条**
     //   cue（实测 30 秒也是「30.0 → 59.99 一段」），时间轴只剩一头一尾，
     //   高亮与点句跳转都失效。加了之后同一段音频切成 10 条带时间的分句。
+    //   ★ cohere_v2 上这条同参数只对 SRT 生效，对 `-oj` 无效（见函数的注释）。
     '-sp',
     '-np',
   ];
-  if (prompt !== '') args.push('--prompt', prompt);
+  if (cohere) {
+    // 写法按 0.8.58 实测：逗号分隔。★ 不设 `--hotwords-boost`：默认档实测对文本
+    // 零改变，而 boost 5 会把「闭源」连吐 86 次并出乱码。
+    const words = String(hotwords ?? '').trim();
+    if (words !== '') args.push('--hotwords', words);
+    // `clean` 只删句首语气词（实测「呃,分析型的…」→「分析型的…」），句数不变。
+    args.push('--transcript-mode', 'clean');
+  } else if (prompt !== '') {
+    args.push('--prompt', prompt);
+  }
   if (Number.isFinite(threads) && threads > 0) args.push('-t', String(Math.round(threads)));
   await runCapture(bin, args, { signal });
-  const raw = await readText(`${outBase}.json`);
-  await unlink(`${outBase}.json`).catch(() => undefined);
-  return cleanCues(parseRecognizerJson(raw));
+  const extension = cohere ? 'srt' : 'json';
+  const raw = await readText(`${outBase}.${extension}`);
+  await unlink(`${outBase}.${extension}`).catch(() => undefined);
+  return cleanCues(cohere ? parseSrt(raw) : parseRecognizerJson(raw));
 }
 
 async function readText(path) {

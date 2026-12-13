@@ -25,6 +25,7 @@ import {
   AsrError,
   DEFAULT_MODEL_ID,
   SLICE_MS,
+  buildHotwords,
   buildPrompt,
   cleanCues,
   ensureEngine,
@@ -2660,9 +2661,12 @@ export class RssService {
     }
     const model = modelPathOf(probe, modelId);
     if (model === '') throw new AsrError('识别模型不在，先点「识别这一集」准备环境', 409, 'ASR_NOT_READY');
-    job.model = ASR_MODELS.find((item) => model.endsWith(item.file))?.id ?? '';
+    // ★ 从路径反查整条模型记录：`family` 决定识别参数（whisper 传 prompt，cohere_v2
+    //   传 hotwords 并改读 SRT），只传路径的话调用方无从判断是哪一族。
+    const modelEntry = ASR_MODELS.find((item) => model.endsWith(item.file)) ?? null;
+    job.model = modelEntry?.id ?? '';
     this.asrJobs.set(trimmed, job);
-    void this.runTranscription({ job, entry, audioUrl, model, engine: probe.engine.path, ffmpeg: probe.ffmpeg.path });
+    void this.runTranscription({ job, entry, audioUrl, model, modelEntry, engine: probe.engine.path, ffmpeg: probe.ffmpeg.path });
     return this.asrJobView(job);
   }
 
@@ -2674,7 +2678,7 @@ export class RssService {
    * ★ 每片都更新 `done/preview`：一片 5 分钟音频要跑十几秒，不做这件事的话，
    *   界面在那十几秒里没有任何变化。
    */
-  async runTranscription({ job, entry, audioUrl, model, engine, ffmpeg }) {
+  async runTranscription({ job, entry, audioUrl, model, modelEntry = null, engine, ffmpeg }) {
     const log = message => this.ctx.logger.info(message);
     const dirs = joinPath(pluginDataDir(), 'asr', 'tmp');
     const wav = joinPath(dirs, `${createHash('sha256').update(job.key).digest('hex').slice(0, 16)}.wav`);
@@ -2699,7 +2703,16 @@ export class RssService {
       //   写成 `showName` 不会报错 —— 取到 undefined，`buildPrompt` 少一段，
       //   提示词静默变短，专名纠正随之失效。
       const prompt = buildPrompt({ title: entry.title ?? '', show: entry.channelName ?? '', language: script });
-      log(`[识别] ${job.key} 开始：${Math.round(seconds / 60)} 分钟音频，${job.total} 片，脚本 ${script}`);
+      /**
+       * `cohere_v2` 不吃自由提示词（实测带与不带 `--prompt`，输出逐字节相同），
+       * 专名只能走 `--hotwords`。所以两族各拿一份：whisper 用提示词，cohere 用热词表。
+       * ★ 热词表按 0.8.58 实测的写法拼（逗号分隔），不设 boost —— 见 `asr.js`。
+       */
+      const family = modelEntry?.family ?? 'whisper';
+      const hotwords = family === 'cohere_v2'
+        ? buildHotwords({ title: entry.title ?? '', show: entry.channelName ?? '' })
+        : '';
+      log(`[识别] ${job.key} 开始：${Math.round(seconds / 60)} 分钟音频，${job.total} 片，脚本 ${script}，${family}`);
 
       const cues = [];
       for (let index = 0; index < job.total; index += 1) {
@@ -2710,11 +2723,13 @@ export class RssService {
         const part = await recognizeSlice({
           bin: engine,
           model,
+          family,
           wav,
           startMs,
           durationMs,
           language: 'auto',
           prompt,
+          hotwords,
           outDir: joinPath(dirs, 'slices'),
         });
         cues.push(...part);

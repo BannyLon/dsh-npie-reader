@@ -23,13 +23,16 @@ import { describe, it } from 'node:test';
 import {
   ASR_MODELS,
   AsrError,
+  buildHotwords,
   buildPrompt,
   cleanCues,
   ensureModel,
   fetchToFile,
   findExecutable,
   modelPathOf,
+  modelUrl,
   parseRecognizerJson,
+  parseSrt,
   probeAsr,
   recognizeSlice,
   toWav,
@@ -150,6 +153,78 @@ describe('cleanCues', () => {
   });
 });
 
+describe('parseSrt（cohere_v2 的时间轴）', () => {
+  /**
+   * ★ 为什么 cohere_v2 不走 `-oj`：实测同一个 `-sp` 对 `-oj` 无效（5 分钟一片仍是
+   *   1 条），分句时间戳只在 SRT/VTT 里。所以这一族读 SRT，而 SRT 的时间是**绝对值**
+   *   （引擎已经把 `-ot` 算进去了），不能再加一遍偏移。
+   */
+  it('时间取绝对值，不叠加 -ot', () => {
+    const raw = '1\n00:05:00,000 --> 00:05:06,200\n第一种是这种交易型的数据库。\n\n2\n00:05:06,200 --> 00:05:14,000\nOracle 应该是全球商业做的最成功的一家。\n';
+    const cues = parseSrt(raw);
+    assert.deepEqual(cues.map((cue) => cue.start), [300, 306.2]);
+    assert.equal(cues[1].end, 314);
+    // ★ 反向对照：把 from 当相对偏移再加一次，首条会变成 600。
+    assert.equal(cues[0].start, 300);
+  });
+
+  it('cue 文本折行时整段收进来，不当成下一条的序号', () => {
+    const raw = '1\n00:00:01,000 --> 00:00:03,000\n第一行\n第二行\n\n2\n00:00:03,000 --> 00:00:04,000\n下一条\n';
+    const cues = parseSrt(raw);
+    assert.equal(cues.length, 2, JSON.stringify(cues));
+    assert.equal(cues[0].text, '第一行 第二行');
+  });
+
+  it('去掉排版标签，空文本与没有时间轴的块被丢掉', () => {
+    const raw = '1\n00:00:01,000 --> 00:00:02,000\n<i>斜体</i>\n\n2\n00:00:02,000 --> 00:00:03,000\n\n\n坏的块\n';
+    assert.deepEqual(parseSrt(raw).map((cue) => cue.text), ['斜体']);
+  });
+
+  it('毫秒是三位数时精确到毫秒', () => {
+    const cues = parseSrt('1\n00:00:01,250 --> 00:00:02,750\n甲\n');
+    assert.equal(cues[0].start, 1.25);
+    assert.equal(cues[0].end, 2.75);
+  });
+});
+
+describe('buildHotwords', () => {
+  it('按标点与空格切词，逗号拼接（0.8.58 实测可用的写法）', () => {
+    const words = buildHotwords({ title: 'E263｜数据库如何被Agent重做｜对话OceanBase CTO 杨传辉', show: '硅谷101' });
+    const list = words.split(',');
+    assert.ok(list.includes('OceanBase'), words);
+    assert.ok(list.includes('杨传辉'), words);
+    assert.ok(list.includes('硅谷101'), words);
+    // ★ 反向对照：把整句提示词当热词喂进去，等于给解码器一串不相干的候选。
+    assert.equal(words.includes('用简体中文转写'), false);
+  });
+
+  it('重复只留一份，单字与超长片段被丢掉', () => {
+    const words = buildHotwords({ title: `硅谷101 硅谷101 啊 ${'很'.repeat(30)}`, show: '' }).split(',');
+    assert.equal(words.filter((word) => word === '硅谷101').length, 1, words.join(','));
+    assert.equal(words.includes('啊'), false);
+  });
+
+  it('没有元信息时返回空串（调用方据此不传 --hotwords）', () => {
+    assert.equal(buildHotwords({}), '');
+  });
+});
+
+describe('模型表', () => {
+  it('每一项都有 family：三个 whisper + 一个 cohere_v2', () => {
+    assert.deepEqual(ASR_MODELS.map((model) => model.family), ['whisper', 'whisper', 'whisper', 'cohere_v2']);
+    // ★ 漏填 family 不会报错，只会掉进 whisper 分支：引擎退出码 0、读不到 JSON。
+    assert.ok(ASR_MODELS.every((model) => typeof model.family === 'string' && model.family !== ''));
+  });
+
+  it('cohere 的地址走自己的仓库，whisper 仍走公共基址', () => {
+    const cohere = ASR_MODELS.find((model) => model.id === 'cohere-nano');
+    assert.equal(modelUrl(cohere), 'https://hf-mirror.com/cstr/cohere-transcribe-2.0-nano-GGUF/resolve/main/cohere-transcribe-2-nano-q8_0.gguf');
+    const small = ASR_MODELS.find((model) => model.id === 'small');
+    // ★ 反向对照：把 base 写死成公共基址，这一条会变成 whisper.cpp 的路径。
+    assert.ok(modelUrl(small).startsWith('https://hf-mirror.com/ggerganov/whisper.cpp/resolve/main/'), modelUrl(small));
+  });
+});
+
 describe('probeAsr', () => {
   it('空目录报告缺引擎与模型（ffmpeg 另算）', async () => {
     const dir = await tempDir('empty');
@@ -221,6 +296,7 @@ for a in "$@"; do
 done
 printf '%s\\n' "$@" > "$of.args"
 printf '{"transcription":[{"offsets":{"from":300000,"to":301500},"text":"这一段是真话"},{"offsets":{"from":301500,"to":303000},"text":"谢谢观看"}]}' > "$of.json"
+printf '1\\n00:05:00,000 --> 00:05:01,500\\n这一段是真话\\n\\n2\\n00:05:01,500 --> 00:05:03,000\\n谢谢观看\\n' > "$of.srt"
 `;
 
 async function fakeEngine(dir) {
@@ -253,9 +329,63 @@ describe('recognizeSlice', () => {
     assert.ok(args.includes('-sp'), '缺 -sp：\n' + args.join(' '));
     assert.ok(args.includes('--prompt'), '缺 --prompt：\n' + args.join(' '));
     assert.equal(args[args.indexOf('--prompt') + 1], '以下是普通话的句子，用简体中文转写。硅谷101。');
+    // ★ whisper 这一族从 0.82.0 起没改过：仍读 JSON，不碰 SRT / 热词 / transcript-mode。
+    assert.ok(args.includes('-oj'), args.join(' '));
+    assert.equal(args.includes('-osrt'), false, args.join(' '));
+    assert.equal(args.includes('--hotwords'), false, args.join(' '));
+    assert.equal(args.includes('--transcript-mode'), false, args.join(' '));
     // 幻觉句（1.5 秒的「谢谢观看」）在这一层就被清掉。
     assert.deepEqual(cues.map((cue) => cue.text), ['这一段是真话']);
     assert.equal(cues[0].start, 300);
+  });
+
+  /**
+   * cohere_v2：`-osrt` + `--hotwords`，**不收 `--prompt`**。
+   *
+   * ★ 三条都是实测结论，不是风格选择：`-oj` 对 `-sp` 不生效（永远 1 条）、
+   *   `--prompt` 被逐字节忽略、`--hotwords` 只认逗号分隔且不能加 boost。
+   */
+  it('cohere_v2 走 -osrt + --hotwords，且不带 --prompt', async () => {
+    const dir = await tempDir('slice-cohere');
+    const bin = await fakeEngine(dir);
+    const outDir = join(dir, 'out');
+    const cues = await recognizeSlice({
+      bin,
+      model: '/nonexistent.gguf',
+      family: 'cohere_v2',
+      wav: '/nonexistent.wav',
+      startMs: 300000,
+      durationMs: 300000,
+      language: 'auto',
+      prompt: '以下是普通话的句子，用简体中文转写。',
+      hotwords: 'OceanBase,杨传辉,硅谷101',
+      outDir,
+    });
+    const args = (await readFile(join(outDir, 'slice-300.args'), 'utf8')).trim().split('\n');
+    assert.ok(args.includes('-osrt'), args.join(' '));
+    assert.ok(args.includes('-sp'), args.join(' '));
+    const at = args.indexOf('--hotwords');
+    assert.ok(at >= 0, '缺 --hotwords：\n' + args.join(' '));
+    assert.equal(args[at + 1], 'OceanBase,杨传辉,硅谷101');
+    // ★ 反向对照：把 whisper 的 --prompt 也发过去，Cohere 会安静地忽略它 ——
+    //   用户以为「简体引导 + 专名」生效了，其实一个字都没进解码器。
+    assert.equal(args.includes('--prompt'), false, args.join(' '));
+    // ★ 反向对照：要 `-oj` 的话，5 分钟片只会得到一条，分句全丢。
+    assert.equal(args.includes('-oj'), false, args.join(' '));
+    assert.equal(args[args.indexOf('--transcript-mode') + 1], 'clean');
+    // ★ 不许出现 boost：实测 boost 5 会把「闭源」连吐 86 次。
+    assert.equal(args.includes('--hotwords-boost'), false, args.join(' '));
+    assert.deepEqual(cues.map((cue) => cue.text), ['这一段是真话']);
+    assert.equal(cues[0].start, 300);
+  });
+
+  it('cohere_v2 没有热词时不传 --hotwords（空串不是合法热词）', async () => {
+    const dir = await tempDir('slice-cohere-empty');
+    const bin = await fakeEngine(dir);
+    const outDir = join(dir, 'out');
+    await recognizeSlice({ bin, model: 'm', family: 'cohere_v2', wav: 'w', startMs: 0, durationMs: 60000, hotwords: '  ', outDir });
+    const args = (await readFile(join(outDir, 'slice-0.args'), 'utf8')).trim().split('\n');
+    assert.equal(args.includes('--hotwords'), false, args.join(' '));
   });
 
   it('输出目录不存在时自己建（引擎会静默不写文件）', async () => {

@@ -603,8 +603,8 @@ cleanup 在 React 提交阶段同步抛 `TypeError`，被 Error Boundary 接住�
 ├── transcripts/     播客字幕（0.79.0），**一集一个文件**：文件名是 key 的 sha256 前 32 位
 │   └── <hash>.json  `{ v, key, source: { url, type }, format, fetchedAt, segments: [{ start, end, text }] }`
 ├── asr/             本机识别（0.82.0）：引擎 / 模型 / 临时 WAV，**删掉这个目录就等于卸载**
-│   ├── crispasr-<版本>/     解压后的引擎（17.8 MB 包，27 MB 落地）
-│   ├── models/              ggml-*.bin（默认 small，181 MB）
+│   ├── crispasr-<版本>/     解压后的引擎（0.8.58 起 19.4 MB 包，47 MB 落地）
+│   ├── models/              ggml-*.bin（默认 small，181 MB）与 cohere-transcribe-2-nano-q8_0.gguf（504 MB）
 │   └── tmp/                 整段 WAV（16 kHz 单声道，用完即删）+ 每片的识别 JSON
 ├── annotations/     划线 / 笔记，**一本一个文件**（不与 digests 同目录：那个会被「重新解读」整本删掉）
 │   └── <bookId>.json    `{ version, bookId, items: [{ id, page, start, end, quote, note, tone, … }] }`
