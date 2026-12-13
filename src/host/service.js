@@ -2424,6 +2424,16 @@ export class RssService {
         id: model.id, name: model.name, sizeMb: model.sizeMb, origin: model.origin, note: model.note,
       })),
       defaultModel: probe.defaultModel,
+      /**
+       * 用户上次在字幕面板里选的模型（0.93.0）。
+       *
+       * ★ 与 `defaultModel` **分两个字段**：后者是「按本机已下载情况推出来的默认值」，
+       *   随磁盘状态变；前者是人的选择，哪怕那个模型还没下载也要原样交出来 ——
+       *   界面据此显示「需下载 504 MB」并在他点识别时先准备。
+       * ★ 认不出的 id 也原样返回：由界面判断它是否在 `catalog` 里，不在就回退。
+       *   宿主这边多一道过滤会让「设置里写错了」变得看不见。
+       */
+      modelId: String(this.store.data.settings.asrModelId ?? ''),
       catalog: ASR_MODELS.map(({ id, name, sizeMb, note }) => ({ id, name, sizeMb, note })),
       setup: this.asrSetup,
       ollama: {
@@ -2470,7 +2480,11 @@ export class RssService {
    */
   async prepareAsr(request) {
     await this.ready;
-    const modelId = String(request?.modelId ?? '') || DEFAULT_MODEL_ID;
+    // ★ 三级回退：调用方点名 → 用户上次选的那个 → 代码里的默认。少一级都会让
+    //   「面板里选了 Cohere，但这次调用没带 id」悄悄去下 181 MB 的 small。
+    const modelId = String(request?.modelId ?? '')
+      || String(this.store.data.settings.asrModelId ?? '')
+      || DEFAULT_MODEL_ID;
     const status = await this.asrStatus();
     const engine = String(request?.engine ?? '') || status.engineChoice;
     if (this.asrSetup.status === 'downloading') return { ...this.asrSetup };
@@ -2659,8 +2673,19 @@ export class RssService {
       if (probe.models.length === 0) missing.push('识别模型');
       throw new AsrError(`本机还缺${missing.join('、')}，先点「识别这一集」`, 409, 'ASR_NOT_READY');
     }
-    const model = modelPathOf(probe, modelId);
-    if (model === '') throw new AsrError('识别模型不在，先点「识别这一集」准备环境', 409, 'ASR_NOT_READY');
+    // 与 `prepareAsr` 同一条回退链：点名 → 用户上次选的 → `modelPathOf` 自己的默认。
+    const wantedModelId = String(modelId ?? '') || String(this.store.data.settings.asrModelId ?? '');
+    const model = modelPathOf(probe, wantedModelId);
+    if (model === '') {
+      /**
+       * ★ 文案要**点名是哪个模型、多大**（0.93.0）：模型从此不止一个，只写
+       *   「识别模型不在」的话，用户会以为「我明明下过 small」—— 而他刚在面板里
+       *   选的可能是 504 MB 的 cohere-nano，那一个确实还没下。
+       */
+      const chosen = ASR_MODELS.find((item) => item.id === (wantedModelId || DEFAULT_MODEL_ID));
+      const label = chosen ? `${chosen.name}（${chosen.sizeMb} MB）` : '识别模型';
+      throw new AsrError(`${label}还没下载，先点「识别这一集」准备环境`, 409, 'ASR_NOT_READY');
+    }
     // ★ 从路径反查整条模型记录：`family` 决定识别参数（whisper 传 prompt，cohere_v2
     //   传 hotwords 并改读 SRT），只传路径的话调用方无从判断是哪一族。
     const modelEntry = ASR_MODELS.find((item) => model.endsWith(item.file)) ?? null;

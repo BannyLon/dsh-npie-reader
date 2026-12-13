@@ -5700,6 +5700,19 @@ button.npr-src-row-name.is-editable:hover { color: var(--npr-accent-strong); }
 .npr-tr-empty { display: grid; gap: 6px; padding: 10px 12px; border-top: 1px solid var(--npr-border); }
 .npr-tr-empty p { margin: 0; font-size: 12.5px; line-height: 1.7; }
 .npr-tr-empty .npr-btn { width: max-content; }
+/* ── 识别模型选择器（0.93.0）──────────────────────────────────────────
+   ★ 上下堆叠而不是左右排：侧栏最窄时面板只有 300 多像素，「识别模型」+「Cohere
+     Transcribe 2 Nano（需下载 504 MB）」并排会把下拉压成一条缝，选项全看不清。
+   ★ `<select>` 在 Chromium 里**不给超长文字画省略号**（原生下拉的已知限制），
+     所以不指望 `text-overflow`：字号压到 12px，让长名字尽量在一行里放下。
+   ★ 边框/底色取面板自己的 `--npr-border` / `--npr-bg`：这个下拉属于字幕面板，
+     不是设置页 —— 用 `--npr-set-*` 那套会让它在深色正文背景上浮出一块浅色。 */
+.npr-tr-model { display: grid; gap: 4px; padding: 2px 12px 0; }
+.npr-tr-model > span { color: var(--npr-muted); font-size: 11.5px; }
+.npr-tr-model select { width: 100%; min-width: 0; height: 30px; padding: 0 8px; border: 1px solid var(--npr-border); border-radius: 7px; background: var(--npr-bg); color: var(--npr-fg); font: inherit; font-size: 12px; cursor: pointer; }
+/* 选中模型的说明（「自带逐词时间戳；中英夹杂时不如 2B」）。用 `.npr-tr-empty` 前缀
+   提权：同文件里 `.npr-tr-empty p` 已经给了字号与 margin，不压过它就会被盖掉。 */
+.npr-tr-empty .npr-tr-model-note { margin: 0; padding: 0 12px; color: var(--npr-faint); font-size: 11.5px; line-height: 1.6; }
 /* ── 本机识别（0.82.0）─────────────────────────────────────────────────
    两个新元素：进度条与「刚识别出的句子」。
    ★ 进度条高度写死 4px 并留出圆角：它夹在两行 12px 文字中间，按内容撑高会把

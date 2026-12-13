@@ -215,3 +215,54 @@ describe('没字幕时的识别入口（0.84.0 起三档引擎）', () => {
     assert.doesNotMatch(html, /识别中/);
   });
 });
+
+/**
+ * 识别模型选择器（0.93.0）。
+ *
+ * ★ 为什么要在渲染层钉：这个下拉的几种失败在界面上**长得一样** —— 看不到它。
+ *   `catalog` 没传、引擎判据写反、已下载判据写死，都会渲染出一个没有下拉的空态，
+ *   而单测/类名/门禁全绿。只有断言到选项文字，才知道是哪一环错了。
+ * ★ 反向对照三条：qwen 不出现（模型归 Ollama 管）、全部已下载时不许写「需下载」、
+ *   体积文案必须跟着选中项变（写死 181 MB 就是把 504 MB 说成 181 MB）。
+ */
+describe('识别模型选择器（0.93.0）', () => {
+  const CATALOG = [
+    { id: 'small', name: 'Whisper small（推荐）', sizeMb: 181, note: '中英文都够用，一小时音频约 2–3 分钟' },
+    { id: 'cohere-nano', name: 'Cohere Transcribe 2 Nano', sizeMb: 504, note: '自带逐词时间戳；中英夹杂时不如 2B' },
+  ];
+
+  it('本机 Whisper 这一支：列出全部模型，按已下载标「已就绪 / 需下载」', async () => {
+    const html = await renderEmpty({
+      status: 'idle', missing: [], catalog: CATALOG, downloaded: ['small'], modelId: 'cohere-nano', sizeMb: 504,
+    });
+    assert.match(html, /<select[^>]*aria-label="本机识别模型"/);
+    assert.match(html, /Whisper small（推荐）（已就绪）/);
+    assert.match(html, /Cohere Transcribe 2 Nano（需下载 504 MB）/);
+    // 选中项必须真的选中：`value` 不落在 cohere-nano 上时，原生下拉会静默显示第一项。
+    assert.match(html, /<option[^>]*value="cohere-nano"[^>]*selected/);
+    // 说明跟着选中项走 —— 这是「为什么选 Cohere」的唯一一句解释。
+    assert.match(html, /自带逐词时间戳/);
+    // ★ 反向：选了 504 MB 的模型，下面的体积就不能还写 181 MB。
+    assert.match(html, /约 504 MB/);
+    assert.doesNotMatch(html, /约 181 MB/);
+  });
+
+  it('★ engine 是 qwen 时不出现这个下拉（它的模型由 Ollama 管）', async () => {
+    const html = await renderEmpty({
+      status: 'idle', missing: [], engine: 'qwen', sizeMb: 1024, catalog: CATALOG, downloaded: [], modelId: 'small',
+    });
+    assert.doesNotMatch(html, /<select/);
+    assert.doesNotMatch(html, /本机识别模型/);
+    // 仍然要给出按钮：不显示下拉不等于这条路不可用。
+    assert.match(html, />识别这一集<\/button>/);
+  });
+
+  it('★ 两个都已下载时，一个「需下载」都不许出现', async () => {
+    const html = await renderEmpty({
+      status: 'idle', missing: [], catalog: CATALOG, downloaded: ['small', 'cohere-nano'], modelId: 'small', sizeMb: 181,
+    });
+    assert.match(html, /Whisper small（推荐）（已就绪）/);
+    assert.match(html, /Cohere Transcribe 2 Nano（已就绪）/);
+    assert.doesNotMatch(html, /需下载/);
+  });
+});

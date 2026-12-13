@@ -141,6 +141,19 @@ export const READING_DEFAULTS = {
    *   （181 MB，需要 ffmpeg）。**不预设强依赖**：两条路都不可用时界面会说缺什么。
    */
   asrEngine: '',
+  /**
+   * 本机 Whisper 那一支用哪个模型（0.93.0）：留空 = 用宿主的默认（`small`）。
+   *
+   * ★ 取值是 `ASR_MODELS` 里的 `id`（`base` / `small` / `turbo` / `cohere-nano`）。
+   *   存下来而不是只放组件 state：选一次就生效到下一集，否则每换一集都要重选，
+   *   而「我明明选了 Cohere」这种预期落空，用户只会认为选择器坏了。
+   * ★ **不在这里重复一份 id 白名单**：模型表在 `host/asr.js`，那个文件依赖 node 的
+   *   fs/path，不能进渲染进程的包（`reading-settings.js` 是两侧共用的）。抄一份
+   *   白名单的代价是两处必然漂移 —— 加了模型忘了改这里，用户选新模型会被拒。
+   *   所以这里只校验「是个短字符串」，认不出的 id 由使用点兜底（见 `asrStatus` 的
+   *   `modelId` 与 `ReaderPage` 的回退判定）。
+   */
+  asrModelId: '',
   /** Ollama 地址。留空 = `http://127.0.0.1:11434`。 */
   ollamaBase: '',
   /** 云端识别供应商 id（见 `asr-cloud.js` 的 `CLOUD_ASR_PROVIDERS`）。 */
@@ -358,6 +371,17 @@ export function validateSettings(patch = {}) {
       if (!['auto', 'google', 'model'].includes(value)) throw new Error('无效的字幕翻译引擎');
     } else if (key === 'asrEngine') {
       if (!['', 'qwen', 'whisper', 'cloud'].includes(value)) throw new Error('无效的识别引擎');
+    } else if (key === 'asrModelId') {
+      /**
+       * 本机识别模型 id。
+       *
+       * ★ 只校验形态（短字符串），**不校验枚举**：模型表在 `host/asr.js`，它 import
+       *   了 node 的 fs/path，两侧共用的这个文件不能引它。在这里抄一份 id 白名单，
+       *   后果是「加模型忘了同步」⇒ 界面里选得到、保存时报「无效」。
+       * ★ 认不出的 id 不会造成静默错误：`asrStatus().modelId` 交给界面后，界面只在
+       *   命中 `catalog` 时才采用，否则回退到宿主给的默认模型。
+       */
+      if (typeof value !== 'string' || value.length > 40) throw new Error('无效的识别模型 id');
     } else if (key === 'asrCloudProvider') {
       if (typeof value !== 'string' || value.length > 40) throw new Error('无效的云端识别供应商');
     } else if (key === 'asrApiKey') {

@@ -77,6 +77,13 @@ export function TranscriptPanel({
    */
   asr = { status: 'idle' },
   onTranscribe, onCancelTranscribe,
+  /**
+   * 换识别模型（0.93.0）：参数是 `ASR_MODELS` 里的 id。
+   *
+   * ★ 与 `onTranscribe` 分开：选择要在**识别之前**就生效并记住（宿主写设置），
+   *   而识别是一次长任务 —— 合成一个回调的话，「只是想换个模型」也会起一个任务。
+   */
+  onSelectModel,
   /** 独立收听页里用：不折叠、列表撑满整屏（`ReaderPage` 的收听视图）。 */
   standalone = false,
   /**
@@ -147,6 +154,20 @@ export function TranscriptPanel({
   const tickDone = tickCount > 0
     ? Math.min(tickCount, Math.round(((asr.done ?? 0) / asr.total) * tickCount))
     : 0;
+  /**
+   * 模型选择器（0.93.0）。
+   *
+   * ★ 只在「本机 Whisper 这一支」出现：`catalog` 列的是 CrispASR 能加载的模型文件，
+   *   qwen 的模型由 Ollama 管、云端的由服务商定 —— 在那些人面前摆一个不生效的
+   *   下拉框，比没有更糟。
+   * ★ 已下载集合来自 `asr.downloaded`（宿主的 `models` 目录），**不是**按
+   *   `sizeMb` 猜：猜错的方向是「已经下过的模型写‘需下载 504 MB’」，用户会以为
+   *   上次下载失败了。
+   */
+  const showModelPicker = asr.engine !== 'qwen' && asr.engine !== 'cloud'
+    && Array.isArray(asr.catalog) && asr.catalog.length > 0;
+  const downloadedIds = new Set(Array.isArray(asr.downloaded) ? asr.downloaded : []);
+  const selectedModel = showModelPicker ? asr.catalog.find((item) => item.id === asr.modelId) : undefined;
 
   /**
    * 订阅播放时间。
@@ -517,6 +538,28 @@ export function TranscriptPanel({
 
           {asr.status !== 'preparing' && asr.status !== 'running' && (
             <>
+              {/**
+                ★ 模型选择器放在「说明」之前（0.93.0）：用户要先决定用哪个模型，
+                  再读「第一次要下载多少」—— 那句体积文案本身也跟着选中项变。
+                ★ 用原生 `<select>` 而不是自绘下拉：选项只有四项，自绘要处理焦点、
+                  键盘、点击外部收起，收益为零。`aria-label` 给它一个可读名字。
+              */}
+              {showModelPicker ? (
+                <label className="npr-tr-model">
+                  <span>识别模型</span>
+                  <select aria-label="本机识别模型" value={asr.modelId ?? ''}
+                    onChange={(event) => onSelectModel?.(event.target.value)}>
+                    {asr.catalog.map((item) => (
+                      <option key={item.id} value={item.id}>
+                        {item.name}{downloadedIds.has(item.id) ? '（已就绪）' : `（需下载 ${item.sizeMb} MB）`}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ) : null}
+              {/* 选中项的一句话点破「为什么选它」——「自带逐词时间戳」正是 Cohere 那一档
+                  的唯一理由，藏在选项文字里看不出来。 */}
+              {selectedModel?.note ? <p className="npr-tr-model-note">{selectedModel.note}</p> : null}
               {/*
                 ★ 三条路的说明必须不同（0.84.0）：「音频不出本机」这句话对云端识别
                   是**反的**。写成一句通用的话，用户会以为自己选的 Groq 也在本机跑。

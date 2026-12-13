@@ -25,9 +25,17 @@
 - 速度 4.1–4.2 秒 / 5 分钟片（≈73× 实时），首次调用 11.4 秒（编译 Metal 管线），峰值内存 1.07 GB。
 - 不开 `--vad`：模型页明确说加了 VAD 错误率上升、长音频速度减半。
 
+### 界面：识别模型可以选了（0.93.0）
+
+- 字幕面板的空态加一个「识别模型」下拉（`TranscriptPanel`）：列 `ASR_MODELS` 四项，按宿主回传的已下载集合标「已就绪 / 需下载 N MB」，选中项下方一行说明它为什么值得选（Cohere 那行就是「自带逐词时间戳；中英夹杂时不如 2B」）。qwen / 云端那两档不显示 —— 它们的模型不由这张表管。
+- 选择写进新设置项 `asrModelId`（`reading-settings.js`）：只校验「短字符串」不校验枚举，因为模型表在 `host/asr.js`（依赖 node 的 fs/path），两侧共用的设置文件引不进来；抄一份 id 白名单会在「加模型忘了同步」时静默拒掉新模型。认不出的 id 由界面回退到默认，不会卡住。它同时登记进 `settings-patch.js` 的 `LIVE_WRITTEN_SETTINGS`：写者是字幕面板，设置页从没渲染过它，不排除就会被「保存设置」用旧快照盖回去。
+- `asrStatus()` 多回一个 `modelId`（人上次选的，哪怕还没下载也原样给），`prepareAsr` / `startTranscription` 按「调用方点名 → 设置 → `small`」三级回退。
+- **顺手修掉一个真实缺陷**：`ready` 只要求**任意**一个模型已下载。选了未下载的 cohere-nano 时，旧逻辑会跳过准备阶段，直接吃 409「识别模型不在」—— 而用户点的正是「识别这一集」。现在客户端先判「选中的那个在不在」，不在就补一次准备；409 文案也改成点名模型与体积。
+- 体积文案跟着选中项走（原来按 `defaultModel` 算：选了 504 MB 的 Cohere，界面还写「约 181 MB」）。
+
 ### 判据
 
-- `npm run verify`：10 项门禁全过；`npm test` 4406/4406 通过（新增 11 条：`parseSrt` 4、`buildHotwords` 3、模型表 2、cohere 参数 2）。
+- `npm run verify`：10 项门禁全过；`npm test` 4411/4411 通过（新增 16 条：`parseSrt` 4、`buildHotwords` 3、模型表 2、cohere 参数 2、选择器渲染 3、`asrModelId` 校验 2）。
 - 端到端：`recognizeSlice(family: 'cohere_v2')` 跑真实引擎 + 模型，5 分钟片出 31 段，首段 300 s、单调不倒退、最长 187 字。
 
 ### 未做

@@ -331,3 +331,30 @@ describe('ebookReadMode', () => {
     }
   });
 });
+
+/**
+ * 本机识别模型的选择（0.93.0）。
+ *
+ * ★ 为什么要存这一项：模型从一个变成四个之后，「我选了 Cohere」必须撑到下一集。
+ *   只放组件 state 的话，换一集就回默认，用户会认为选择器坏了。
+ * ★ 为什么只校验形态、不校验枚举：模型表在 `host/asr.js`（依赖 node 的 fs/path），
+ *   两侧共用的这个文件不能引它；在这里抄一份 id 白名单，就会在「加模型忘了同步」
+ *   时静默地把新模型拒掉 —— 正好是最难查的那类失败。
+ * ★ 反向对照：把 `asrModelId` 的分支删掉，第一条必须红（`validateSettings` 对未知
+ *   键是**静默丢弃**，那会表现为「存了但没存住」）。
+ */
+describe('asrModelId', () => {
+  it('空串与模型 id 都能存下来', () => {
+    assert.equal(READING_DEFAULTS.asrModelId, '');
+    assert.deepEqual(validateSettings({ asrModelId: '' }), { asrModelId: '' });
+    for (const id of ['base', 'small', 'turbo', 'cohere-nano']) {
+      assert.deepEqual(validateSettings({ asrModelId: id }), { asrModelId: id }, id);
+    }
+  });
+
+  it('★ 非字符串 / 超长一律报错，不静默丢', () => {
+    for (const bad of [1, null, {}, ['small'], 'x'.repeat(41)]) {
+      assert.throws(() => validateSettings({ asrModelId: bad }), /无效的识别模型 id/, String(bad));
+    }
+  });
+});
