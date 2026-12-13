@@ -2004,9 +2004,13 @@ export function ReaderPage({ api, SessionProvider, renderSlot }) {
          *   「约 181 MB」—— 而实际要下的是 1 GB，用户等到一半发现体积不对。
          * ★ 也不能再按 `defaultModel` 算：选了 Cohere 却写 181 MB 就是报错数。
          */
-        sizeMb: status?.engineChoice === 'qwen'
-          ? (status?.ollama?.recommend?.sizeMb ?? 1024)
-          : (catalog.find((item) => item.id === chosenModelId)?.sizeMb ?? 0),
+        /**
+         * 要下载多少（0.93.1）：`catalog` 现在**含 Qwen3-ASR 那一项**，所以直接按
+         * 选中项查即可，不再分「qwen 查 ollama.recommend / 其余查 catalog」两套。
+         * ★ 一套查法的意义不只是少几行：两套查法曾让「选了 Cohere 却显示 181 MB」
+         *   这种错数出现，而它恰好是用户等待时唯一的体积预期。
+         */
+        sizeMb: catalog.find((item) => item.id === chosenModelId)?.sizeMb ?? 0,
         engine: status?.engineChoice ?? '',
         reason: status?.reason ?? '',
       }));
@@ -2045,33 +2049,42 @@ export function ReaderPage({ api, SessionProvider, renderSlot }) {
        * ★ 兜底顺序与探测那段一致：本地选择 → 设置里存的 → 宿主推的默认。
        */
       const modelId = asrModelRef.current || String(status.modelId ?? '') || status.defaultModel || '';
+      const catalog = Array.isArray(status.catalog) ? status.catalog : [];
       const downloaded = (Array.isArray(status.models) ? status.models : []).map((item) => item.id);
+      /**
+       * 引擎跟着**选中的模型**走（0.93.1）：Qwen3-ASR 归 Ollama，Whisper 三档与
+       * Cohere 归 CrispASR。这一层以前由宿主的 `engineChoice` 单独决定，于是
+       * 「面板里选 Cohere、实际却在跑 Qwen」这种漂移在界面上看不出来。
+       * ★ 云端例外：它不在本机模型表里，而且要上传音频，仍由设置页的引擎决定。
+       */
+      const picked = catalog.find((item) => item.id === modelId);
+      const engine = status.engineChoice === 'cloud' ? 'cloud' : (picked?.engine === 'qwen' ? 'qwen' : 'whisper');
       /**
        * ★ 「环境就绪」不等于「这个模型在」：`ready` 只要求**任意一个**模型已下载。
        *   选了 cohere-nano 而本机只有 small 时，不补这一步就会直接吃 409
        *   「识别模型还没下载」—— 而用户刚点的就是「识别这一集」。
+       * ★ 判定用宿主给的 `picked.downloaded`，不是自己拿 id 去比对 `status.models`：
+       *   Qwen 不在这张表里，自己比对会永远为假，每次都要白跑一遍下载流程。
        */
-      const needsModel = status.engineChoice === 'whisper' && modelId !== '' && !downloaded.includes(modelId);
-      const sizeMb = status.engineChoice === 'qwen'
-        ? (status.ollama?.recommend?.sizeMb ?? 1024)
-        : ((Array.isArray(status.catalog) ? status.catalog : []).find((item) => item.id === modelId)?.sizeMb ?? 0);
+      const needsModel = engine === 'whisper' && picked?.downloaded !== true;
+      const sizeMb = picked?.sizeMb ?? 0;
       setAsr((previous) => ({
         ...previous,
         status: 'preparing',
         progress: 0,
-        stage: status.engineChoice === 'qwen' ? 'model' : 'engine',
+        stage: engine === 'qwen' ? 'model' : 'engine',
         error: '',
         sizeMb,
-        catalog: Array.isArray(status.catalog) ? status.catalog : previous.catalog,
+        catalog: catalog.length > 0 ? catalog : previous.catalog,
         downloaded,
         modelId,
-        engine: status.engineChoice ?? '',
+        engine,
         reason: status.reason ?? '',
       }));
       if (!status.ready || needsModel) {
-        // ★ 引擎由宿主决定（qwen / whisper / cloud），客户端不猜：它对「这台机器
-        //   装了 Ollama 还是有 ffmpeg」一无所知，猜错就会去下 1 GB 的模型。
-        await api.prepareAsr(modelId, status.engineChoice);
+        // ★ 第二个参数把引擎一并交出去：宿主不再独自判定（选了 Cohere 就必须
+        //   CrispASR，选了 Qwen 就必须 Ollama），否则界面与实跑会漂移。
+        await api.prepareAsr(modelId, engine);
         for (;;) {
           await wait(1200);
           if (!alive()) return;
@@ -2087,7 +2100,7 @@ export function ReaderPage({ api, SessionProvider, renderSlot }) {
           if (status.setup?.status === 'error') throw new Error(status.setup.error || '下载没成功');
         }
       }
-      const job = await api.startTranscription(audioKey, modelId, status.engineChoice);
+      const job = await api.startTranscription(audioKey, modelId, engine);
       if (!alive()) return;
       setAsr((previous) => ({
         ...previous,
@@ -2139,14 +2152,24 @@ export function ReaderPage({ api, SessionProvider, renderSlot }) {
    */
   const chooseAsrModel = useCallback((next) => {
     const id = String(next ?? '');
+    const picked = (asr.catalog ?? []).find((item) => item.id === id);
+    /**
+     * 选模型就是选引擎（0.93.1）：列表里 Qwen3-ASR 与 Whisper/Cohere 是并列的，
+     * 引擎只是它们在实现上的归属。不一起写的话，下次自动判定仍可能选回 Qwen，
+     * 而用户在面板里点的 Cohere 就此失效 —— 那正是「选了没生效」的成因。
+     */
+    const engine = picked?.engine === 'qwen' ? 'qwen' : 'whisper';
     asrModelRef.current = id;
     setAsr((previous) => ({
       ...previous,
       modelId: id,
-      sizeMb: previous.catalog.find((item) => item.id === id)?.sizeMb ?? previous.sizeMb,
+      engine,
+      sizeMb: picked?.sizeMb ?? previous.sizeMb,
     }));
-    if (typeof api?.saveSettings === 'function') void api.saveSettings({ asrModelId: id }).catch(() => {});
-  }, [api]);
+    if (typeof api?.saveSettings === 'function') {
+      void api.saveSettings({ asrModelId: id, asrEngine: engine }).catch(() => {});
+    }
+  }, [api, asr.catalog]);
 
   /** 停掉识别。宿主侧停止失败也不用提示：那一轮的轮询会自己走到 `cancelled`。 */
   const cancelTranscribe = useCallback(async () => {

@@ -30,6 +30,7 @@ import {
   cleanCues,
   ensureEngine,
   ensureModel,
+  engineOfModel,
   modelPathOf,
   probeAsr,
   recognizeSlice,
@@ -2416,6 +2417,20 @@ export class RssService {
     // 2.5 秒超时：Ollama 没起来时立即回（本机连接被拒是毫秒级），别让面板等 3 秒。
     const ollama = await probeOllama({ baseUrl: this.ollamaBase(), model: OLLAMA_ASR_MODEL.name, timeoutMs: 2_500 });
     const resolution = this.resolveAsrEngine({ probe, ollama, cloud });
+    /**
+     * 下拉该停在谁身上（0.93.1）：
+     *   ① 用户选过、且这一项现在还在表里 → 就是他选的（哪怕还没下载）。
+     *   ② 否则按自动判定的引擎落位：qwen → Qwen3-ASR，whisper → 宿主推的默认模型。
+     *   ③ 云端 → 空串（它不在本机模型表里，界面据此隐藏下拉）。
+     * ★ ①里的 `some` 检查不能省：上一版删掉的模型 id 留在设置里时，把它塞进
+     *   `<select value>` 会让原生下拉**静默显示第一项**—— 界面在说谎。
+     */
+    const savedModelId = String(this.store.data.settings.asrModelId ?? '');
+    const effectiveModelId = savedModelId !== '' && ASR_MODELS.some((item) => item.id === savedModelId)
+      ? savedModelId
+      : savedModelId === 'qwen'
+        ? 'qwen'
+        : (resolution.engine === 'qwen' ? 'qwen' : (resolution.engine === 'whisper' ? probe.defaultModel : ''));
     return {
       ffmpeg: probe.ffmpeg,
       engine: probe.engine,
@@ -2425,16 +2440,49 @@ export class RssService {
       })),
       defaultModel: probe.defaultModel,
       /**
-       * 用户上次在字幕面板里选的模型（0.93.0）。
+       * 当前**实际会用**的那个模型（0.93.1）。
        *
-       * ★ 与 `defaultModel` **分两个字段**：后者是「按本机已下载情况推出来的默认值」，
-       *   随磁盘状态变；前者是人的选择，哪怕那个模型还没下载也要原样交出来 ——
-       *   界面据此显示「需下载 504 MB」并在他点识别时先准备。
-       * ★ 认不出的 id 也原样返回：由界面判断它是否在 `catalog` 里，不在就回退。
-       *   宿主这边多一道过滤会让「设置里写错了」变得看不见。
+       * ★ 这里返回的不再是「设置里存了什么」，而是「点识别会跑什么」：设置里没存过时，
+       *   引擎自动判定选了谁就返回谁。界面拿它当 `<select>` 的 value，不然会出现
+       *   「下拉显示 Whisper small、实际却在跑 Qwen3-ASR」—— 值和事实不一致比没有值更糟。
+       * ★ 云端不在这张本机表里（它要上传音频、有单独的 Key），返回空串，界面据此
+       *   显示云端提示而不是本机下拉。
        */
-      modelId: String(this.store.data.settings.asrModelId ?? ''),
-      catalog: ASR_MODELS.map(({ id, name, sizeMb, note }) => ({ id, name, sizeMb, note })),
+      modelId: effectiveModelId,
+      /**
+       * 本机识别模型表（0.93.1）：**一个下拉装下全部**。
+       *
+       * ★ 0.93.0 把 Qwen3-ASR 留在「引擎」这一层、只让 CrispASR 的四个模型进表，
+       *   后果是装了 Ollama 的机器 `engineChoice === 'qwen'`，整个下拉被隐藏 ——
+       *   新增的 Cohere 在界面上不可达。用户反馈的原话是「我添加的不是 Cohere 吗，
+       *   本机 Whisper 是什么鬼」：引擎/模型两层对他没有意义，他要的是选一个模型。
+       * ★ `engine` 是给调用方回传用的（面板据此决定 prepareAsr/startTranscription
+       *   的第二个参数），`downloaded` 由宿主按真实目录算：Qwen 的去留归 Ollama，
+       *   CrispASR 的归 models/ 目录 —— 让界面自己比对 id 集合就会把 Qwen 误标成「需下载」。
+       */
+      catalog: [
+        {
+          id: 'qwen',
+          engine: 'qwen',
+          /**
+           * ★ 名字里不再带「（本机，约 1.0 GB）」（0.93.1）：下拉会把状态后缀
+           *   「（已就绪）」接在后面，两者一叠就超出原生 select 的可见宽度，
+           *   右端被下拉箭头压住（真机截图复核过）。体积交给后缀表达。
+           */
+          name: 'Qwen3-ASR 0.6B',
+          sizeMb: OLLAMA_ASR_MODEL.sizeMb,
+          note: '走 Ollama；不返回时间戳，句级时间按字数摊',
+          downloaded: ollama.hasModel === true,
+        },
+        ...ASR_MODELS.map(({ id, name, sizeMb, note }) => ({
+          id,
+          engine: 'whisper',
+          name,
+          sizeMb,
+          note,
+          downloaded: probe.models.some((item) => item.id === id),
+        })),
+      ],
       setup: this.asrSetup,
       ollama: {
         running: ollama.running === true,
@@ -2482,11 +2530,20 @@ export class RssService {
     await this.ready;
     // ★ 三级回退：调用方点名 → 用户上次选的那个 → 代码里的默认。少一级都会让
     //   「面板里选了 Cohere，但这次调用没带 id」悄悄去下 181 MB 的 small。
-    const modelId = String(request?.modelId ?? '')
-      || String(this.store.data.settings.asrModelId ?? '')
-      || DEFAULT_MODEL_ID;
+    const explicitModelId = String(request?.modelId ?? '')
+      || String(this.store.data.settings.asrModelId ?? '');
+    const modelId = explicitModelId || DEFAULT_MODEL_ID;
     const status = await this.asrStatus();
-    const engine = String(request?.engine ?? '') || status.engineChoice;
+    /**
+     * 引擎由**模型**决定（0.93.1），映射只有一份（`engineOfModel`）。
+     *
+     * ★ 面板现在是「一个下拉装全部模型」：选了 Qwen3-ASR 就必须走 Ollama，选了
+     *   Whisper/Cohere 就必须走 CrispASR。这里若还让 `request.engine` 或自动判定
+     *   说了算，界面上选的和实际跑的就可能不是同一个 —— 用户会以为新模型没生效。
+     * ★ 没选过的人（空串）保持原行为：自动判定优先 qwen，装好 Ollama 的人不该
+     *   因为这次改动被动改走 Whisper、还要多下一次 19.4 MB 引擎。
+     */
+    const engine = engineOfModel(explicitModelId, String(request?.engine ?? '') || status.engineChoice);
     if (this.asrSetup.status === 'downloading') return { ...this.asrSetup };
 
     if (engine === 'cloud') {
@@ -2607,7 +2664,13 @@ export class RssService {
      *   而那 181 MB 其实他根本不需要下。
      */
     const status = await this.asrStatus();
-    const engine = String(wanted ?? '') || status.engineChoice;
+    /**
+     * 与 `prepareAsr` 同一条判据（0.93.1）：面板里选了谁，就跑谁。
+     * ★ 只对「显式选过」的生效：空串走调用方 / 自动判定的引擎，否则装好 Ollama
+     *   的人会在这次升级后悄悄改走 CrispASR、还要多下一次引擎。
+     */
+    const explicitModelId = String(modelId ?? '') || String(this.store.data.settings.asrModelId ?? '');
+    const engine = engineOfModel(explicitModelId, String(wanted ?? '') || status.engineChoice);
     if (!status.ready && engine === status.engineChoice) {
       throw new AsrError(`${status.reason}，先点「识别这一集」准备环境`, 409, 'ASR_NOT_READY');
     }

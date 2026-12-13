@@ -26,6 +26,7 @@ import {
   buildHotwords,
   buildPrompt,
   cleanCues,
+  engineOfModel,
   ensureModel,
   fetchToFile,
   findExecutable,
@@ -550,3 +551,35 @@ describe('与宿主字段口径一致', () => {
   });
 });
 
+
+/**
+ * 模型 → 引擎（0.93.1）。
+ *
+ * ★ 为什么这条要单测：面板改成「一个下拉装全部模型」之后，`qwen` 与四个
+ *   CrispASR 模型是并列选项，但它们跑在两条完全不同的管线上（Ollama HTTP 与
+ *   CrispASR 子进程）。`prepareAsr` 与 `startTranscription` 各自写一套判定的话，
+ *   「准备时下了 CrispASR 的模型、识别时去调 Ollama」这种错配只在真机运行时暴露。
+ * ★ 反向对照：把 `qwen` 那条判断删掉，第一条必红；把空串也当成 whisper，第二条必红
+ *   —— 后者会静默改掉「装好 Ollama 就走 Qwen」的既有默认。
+ */
+describe('engineOfModel', () => {
+  it('qwen 走 Ollama，四个 CrispASR 模型都走 whisper', () => {
+    assert.equal(engineOfModel('qwen'), 'qwen');
+    for (const item of ASR_MODELS) {
+      assert.equal(engineOfModel(item.id), 'whisper', item.id);
+    }
+    assert.ok(ASR_MODELS.some((item) => item.id === 'cohere-nano'), 'cohere-nano 不在模型表里');
+  });
+
+  it('★ 空串不猜：原样返回调用方的兜底（否则会改掉自动判定的默认引擎）', () => {
+    assert.equal(engineOfModel(''), '');
+    assert.equal(engineOfModel(null), '');
+    assert.equal(engineOfModel('', 'qwen'), 'qwen');
+    assert.equal(engineOfModel(undefined, 'cloud'), 'cloud');
+  });
+
+  it('★ 认不出的 id 不落到 whisper：退回兜底，别把陌生 id 当成本机模型', () => {
+    assert.equal(engineOfModel('nope', 'qwen'), 'qwen');
+    assert.equal(engineOfModel('ggml-unknown.bin', 'cloud'), 'cloud');
+  });
+});

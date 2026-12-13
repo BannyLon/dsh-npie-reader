@@ -27,7 +27,21 @@
 
 ### 界面：识别模型可以选了（0.93.0）
 
-- 字幕面板的空态加一个「识别模型」下拉（`TranscriptPanel`）：列 `ASR_MODELS` 四项，按宿主回传的已下载集合标「已就绪 / 需下载 N MB」，选中项下方一行说明它为什么值得选（Cohere 那行就是「自带逐词时间戳；中英夹杂时不如 2B」）。qwen / 云端那两档不显示 —— 它们的模型不由这张表管。
+- 字幕面板的空态加一个「识别模型」下拉（`TranscriptPanel`）：列本机可选的模型，按宿主回传的 `downloaded` 标「已就绪 / 需下载 N MB」，选中项下方一行说明它为什么值得选（Cohere 那行就是「自带逐词时间戳；中英夹杂时不如 2B」）。
+
+### 界面修正：一个下拉装下全部本机模型（0.93.0 内）
+
+> 0.93.0 初版把 Qwen3-ASR 留在「引擎」层、只让 CrispASR 的四个模型进下拉，并且
+> `showModelPicker` 排除了 `qwen`。后果是**装了 Ollama 的机器下拉整个不渲染**
+> （`engineChoice === 'qwen'`）—— 新增的 Cohere 在界面上完全不可达，而单测、类名门禁
+> 全绿。用户的原话是「本机 Whisper 是什么鬼，我添加的不是 Cohere 吗」：引擎/模型
+> 两层划分对他没有意义，他要的是在一处选一个模型。
+
+- `asrStatus().catalog` 改成**本机统一模型表**：`qwen`（Ollama，1024 MB）+ `ASR_MODELS` 四项，每项带 `engine` 与 `downloaded`（Qwen 的来自 Ollama 的模型列表，其余来自 `models/` 目录）。
+- `modelId` 改为返回「点识别实际会跑的那个」：设置里选过且仍在表里就是它，否则按自动判定落位（qwen → `qwen`，whisper → `defaultModel`），云端为空串。
+- 新增 `engineOfModel(modelId, fallback)`（`host/asr.js`）：`prepareAsr` 与 `startTranscription` 共用这一份映射，**选谁就跑谁**；空串仍走调用方的自动判定，所以装好 Ollama 的人不会被这次改动被动改走 Whisper。
+- 面板下拉不再排除 qwen；云端仍不显示（它要上传音频、要单独配 Key，和「本机模型」不是一个决定）。选项体积 ≥1000 MB 时显示 GB，与下方说明里的「约 1.0 GB」统一。
+- 设置页的「本机 Whisper」改名为「本机 CrispASR（Whisper / Cohere）」，「自动」的说明补一句「具体用哪个模型在字幕面板里选」。
 - 选择写进新设置项 `asrModelId`（`reading-settings.js`）：只校验「短字符串」不校验枚举，因为模型表在 `host/asr.js`（依赖 node 的 fs/path），两侧共用的设置文件引不进来；抄一份 id 白名单会在「加模型忘了同步」时静默拒掉新模型。认不出的 id 由界面回退到默认，不会卡住。它同时登记进 `settings-patch.js` 的 `LIVE_WRITTEN_SETTINGS`：写者是字幕面板，设置页从没渲染过它，不排除就会被「保存设置」用旧快照盖回去。
 - `asrStatus()` 多回一个 `modelId`（人上次选的，哪怕还没下载也原样给），`prepareAsr` / `startTranscription` 按「调用方点名 → 设置 → `small`」三级回退。
 - **顺手修掉一个真实缺陷**：`ready` 只要求**任意**一个模型已下载。选了未下载的 cohere-nano 时，旧逻辑会跳过准备阶段，直接吃 409「识别模型不在」—— 而用户点的正是「识别这一集」。现在客户端先判「选中的那个在不在」，不在就补一次准备；409 文案也改成点名模型与体积。
@@ -40,7 +54,7 @@
 
 ### 未做
 
-- 未合并到 `main`、未发布 npm、未改 `DEFAULT_MODEL_ID`、未加 VAD、未加繁转简、未在界面加模型选择器（`catalog` 已暴露，选择器仍是旧的那一条）。
+- 未合并到 `main`、未发布 npm、未改 `DEFAULT_MODEL_ID`、未加 VAD、未加繁转简。
 
 ## 0.92.0 — 2026-11-26
 

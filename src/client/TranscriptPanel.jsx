@@ -155,19 +155,41 @@ export function TranscriptPanel({
     ? Math.min(tickCount, Math.round(((asr.done ?? 0) / asr.total) * tickCount))
     : 0;
   /**
-   * 模型选择器（0.93.0）。
+   * 模型选择器（0.93.0；0.93.1 改成「一个下拉装下全部本机模型」）。
    *
-   * ★ 只在「本机 Whisper 这一支」出现：`catalog` 列的是 CrispASR 能加载的模型文件，
-   *   qwen 的模型由 Ollama 管、云端的由服务商定 —— 在那些人面前摆一个不生效的
-   *   下拉框，比没有更糟。
-   * ★ 已下载集合来自 `asr.downloaded`（宿主的 `models` 目录），**不是**按
-   *   `sizeMb` 猜：猜错的方向是「已经下过的模型写‘需下载 504 MB’」，用户会以为
-   *   上次下载失败了。
+   * ★ 0.93.0 只在「本机 Whisper 这一支」出现，后果是装了 Ollama 的机器
+   *   `engine === 'qwen'`，整个下拉被隐藏 —— 新加的 Cohere 在界面上不可达。
+   *   用户的原话是「本机 Whisper 是什么鬼，我添加的不是 Cohere 吗」：引擎/模型
+   *   两层划分对他没有意义，他要的是在一处选一个模型。
+   * ★ 只剩云端不显示：它要上传音频、要单独配 Key，和「本机模型」不是一个决定；
+   *   混进这张表会让人以为选它也不出本机。
+   * ★ 已下载与否以宿主给的 `item.downloaded` 为准（Qwen 那一项来自 Ollama 的模型
+   *   列表），`asr.downloaded`（CrispASR 的 models/ 目录）只作兜底。
    */
-  const showModelPicker = asr.engine !== 'qwen' && asr.engine !== 'cloud'
+  const showModelPicker = asr.engine !== 'cloud'
     && Array.isArray(asr.catalog) && asr.catalog.length > 0;
   const downloadedIds = new Set(Array.isArray(asr.downloaded) ? asr.downloaded : []);
   const selectedModel = showModelPicker ? asr.catalog.find((item) => item.id === asr.modelId) : undefined;
+  const isDownloaded = (item) => item?.downloaded === true || downloadedIds.has(item?.id);
+  /**
+   * 选中项还要下多少 MB；已就绪时是 0，用来决定要不要在说明里提体积。
+   * ★ 兜底 `asr.sizeMb`：没有 `catalog` 的旧调用方（测试夹具、极旧的宿主返回值）
+   *   只有一个总数，没有逐项 metadata —— 这一层不能因为拿不到 catalog 就闭嘴。
+   */
+  const needMb = isDownloaded(selectedModel) ? 0 : (selectedModel?.sizeMb ?? asr.sizeMb ?? 0);
+  /**
+   * 文案按**选中项**的引擎走，没有 catalog 时退回宿主的 `asr.engine`。
+   * ★ 退回这一层不能省：旧调用方（或宿主尚未返回 catalog）只有 `engine`，
+   *   只认 `selectedModel` 会把「用 Qwen3-ASR 识别」写成一句笼统的「本机识别」。
+   */
+  const selectedEngine = selectedModel?.engine ?? asr.engine ?? '';
+  /**
+   * 体积文案：≥1000 MB 换成 GB。
+   *
+   * ★ 不换的话 Qwen3-ASR 会写成「需下载 1024 MB」—— 同一个面板里另一句又写
+   *   「约 1.0 GB」，两个数字指同一件事却长得不一样，用户会以为选项变了。
+   */
+  const sizeLabel = (mb) => (mb >= 1000 ? `${(mb / 1024).toFixed(1)} GB` : `${mb} MB`);
 
   /**
    * 订阅播放时间。
@@ -551,7 +573,7 @@ export function TranscriptPanel({
                     onChange={(event) => onSelectModel?.(event.target.value)}>
                     {asr.catalog.map((item) => (
                       <option key={item.id} value={item.id}>
-                        {item.name}{downloadedIds.has(item.id) ? '（已就绪）' : `（需下载 ${item.sizeMb} MB）`}
+                        {item.name}{isDownloaded(item) ? '（已就绪）' : `（需下载 ${sizeLabel(item.sizeMb)}）`}
                       </option>
                     ))}
                   </select>
@@ -567,9 +589,9 @@ export function TranscriptPanel({
               <p className="npr-tr-hint">
                 {asr.engine === 'cloud'
                   ? '订阅源里没有字幕。可以交给云端识别 —— 注意：这一集会「上传音频」到你选的服务商。'
-                  : asr.engine === 'qwen'
-                    ? `订阅源里没有字幕。可以用本机的 Qwen3-ASR 识别一遍 —— 音频不出本机，第一次要下载模型${asr.sizeMb ? `（约 ${(asr.sizeMb / 1024).toFixed(1)} GB）` : ''}。`
-                    : `订阅源里没有字幕。可以在这台电脑上识别一遍 —— 音频不出本机，第一次要下载识别模型${asr.sizeMb ? `（约 ${asr.sizeMb} MB）` : ''}，之后不用再下。`}
+                  : selectedEngine === 'qwen'
+                    ? `订阅源里没有字幕。可以用本机的 Qwen3-ASR 识别一遍 —— 音频不出本机${needMb > 0 ? `，第一次要下载模型（约 ${(needMb / 1024).toFixed(1)} GB）` : ''}。`
+                    : `订阅源里没有字幕。可以在这台电脑上识别一遍 —— 音频不出本机${needMb > 0 ? `，第一次要下载识别模型（约 ${needMb} MB）` : ''}，之后不用再下。`}
               </p>
               {/* 宿主已经把「缺哪一件」算好了（`asrStatus().reason`）：直接说出来，
                   比让用户点一次吃一次 409 强。 */}

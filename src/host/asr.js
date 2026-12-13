@@ -139,6 +139,24 @@ export const ASR_MODELS = Object.freeze([
 
 export const DEFAULT_MODEL_ID = 'small';
 
+/**
+ * 「选了哪个模型」→「跑哪条引擎」（0.93.1）。
+ *
+ * ★ 为什么这条映射必须唯一：面板现在是「一个下拉装下全部本机模型」，Qwen3-ASR 与
+ *   Whisper/Cohere 是并列选项，而它们分属两条完全不同的管线（Ollama HTTP 与
+ *   CrispASR 子进程）。`prepareAsr` 与 `startTranscription` 一旦各写一套判定，
+ *   「准备时下了 CrispASR 的模型、识别时却调 Ollama」这种错配就只在运行时暴露。
+ * ★ 只认**显式点名**：空串返回 `fallback`（调用方的自动判定结果）。没选过的用户
+ *   不该因为这次改动被动改变引擎 —— 装好 Ollama 的人升级后仍走 Qwen3-ASR。
+ * ★ `qwen` 不在这张模型表里（它的模型归 Ollama 管），所以单独判一次。
+ */
+export function engineOfModel(modelId, fallback = '') {
+  const id = String(modelId ?? '');
+  if (id === 'qwen') return 'qwen';
+  if (id !== '' && ASR_MODELS.some((item) => item.id === id)) return 'whisper';
+  return String(fallback ?? '');
+}
+
 /** 一片多少毫秒。5 分钟：既能让进度条动起来，又不至于同一步反复加载模型。 */
 export const SLICE_MS = 5 * 60 * 1000;
 

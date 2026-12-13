@@ -217,52 +217,64 @@ describe('没字幕时的识别入口（0.84.0 起三档引擎）', () => {
 });
 
 /**
- * 识别模型选择器（0.93.0）。
+ * 识别模型选择器（0.93.0；0.93.1 改成「一个下拉装下全部本机模型」）。
  *
  * ★ 为什么要在渲染层钉：这个下拉的几种失败在界面上**长得一样** —— 看不到它。
- *   `catalog` 没传、引擎判据写反、已下载判据写死，都会渲染出一个没有下拉的空态，
- *   而单测/类名/门禁全绿。只有断言到选项文字，才知道是哪一环错了。
- * ★ 反向对照三条：qwen 不出现（模型归 Ollama 管）、全部已下载时不许写「需下载」、
- *   体积文案必须跟着选中项变（写死 181 MB 就是把 504 MB 说成 181 MB）。
+ *   0.93.0 正是栽在这里：`showModelPicker` 排除了 `qwen`，而装了 Ollama 的机器
+ *   `engine === 'qwen'`，于是新增的 Cohere 在界面上完全不可达，而单测、类名门禁
+ *   全绿。判据必须落到「有没有 select、选项文字是什么」。
+ * ★ 反向对照四条：qwen 必须在表里且看得到（本轮回归）、云端不出现、全部就绪时
+ *   不许写「需下载」、体积必须跟着选中项变（写死 181 MB 就是把 504 MB 说成 181 MB）。
  */
-describe('识别模型选择器（0.93.0）', () => {
+describe('识别模型选择器（0.93.0 / 0.93.1）', () => {
   const CATALOG = [
-    { id: 'small', name: 'Whisper small（推荐）', sizeMb: 181, note: '中英文都够用，一小时音频约 2–3 分钟' },
-    { id: 'cohere-nano', name: 'Cohere Transcribe 2 Nano', sizeMb: 504, note: '自带逐词时间戳；中英夹杂时不如 2B' },
+    { id: 'qwen', engine: 'qwen', name: 'Qwen3-ASR 0.6B', sizeMb: 1024, note: '走 Ollama；不返回时间戳，句级时间按字数摊', downloaded: false },
+    { id: 'small', engine: 'whisper', name: 'Whisper small（推荐）', sizeMb: 181, note: '中英文都够用，一小时音频约 2–3 分钟', downloaded: true },
+    { id: 'cohere-nano', engine: 'whisper', name: 'Cohere Transcribe 2 Nano', sizeMb: 504, note: '自带逐词时间戳；中英夹杂时不如 2B', downloaded: false },
   ];
 
-  it('本机 Whisper 这一支：列出全部模型，按已下载标「已就绪 / 需下载」', async () => {
+  it('★ 装了 Ollama（engine 是 qwen）也照样看得到下拉，Qwen 就在表里', async () => {
+    const html = await renderEmpty({
+      status: 'idle', missing: [], engine: 'qwen', sizeMb: 1024, catalog: CATALOG, downloaded: [], modelId: 'qwen',
+    });
+    assert.match(html, /<select[^>]*aria-label="本机识别模型"/);
+    assert.match(html, /Qwen3-ASR 0.6B/);
+    assert.match(html, /Whisper small（推荐）（已就绪）/);
+    assert.match(html, /Cohere Transcribe 2 Nano（需下载 504 MB）/);
+    assert.match(html, /<option[^>]*value="qwen"[^>]*selected/);
+    // 1024 MB 与「约 1.0 GB」是同一件事，同一个面板里不许写成两个数。
+    assert.match(html, /需下载 1\.0 GB/);
+  });
+
+  it('选 Cohere：说明与体积都跟着选中项走', async () => {
     const html = await renderEmpty({
       status: 'idle', missing: [], catalog: CATALOG, downloaded: ['small'], modelId: 'cohere-nano', sizeMb: 504,
     });
-    assert.match(html, /<select[^>]*aria-label="本机识别模型"/);
-    assert.match(html, /Whisper small（推荐）（已就绪）/);
-    assert.match(html, /Cohere Transcribe 2 Nano（需下载 504 MB）/);
-    // 选中项必须真的选中：`value` 不落在 cohere-nano 上时，原生下拉会静默显示第一项。
     assert.match(html, /<option[^>]*value="cohere-nano"[^>]*selected/);
-    // 说明跟着选中项走 —— 这是「为什么选 Cohere」的唯一一句解释。
+    // 说明是「为什么选 Cohere」的唯一一句解释。
     assert.match(html, /自带逐词时间戳/);
     // ★ 反向：选了 504 MB 的模型，下面的体积就不能还写 181 MB。
     assert.match(html, /约 504 MB/);
     assert.doesNotMatch(html, /约 181 MB/);
   });
 
-  it('★ engine 是 qwen 时不出现这个下拉（它的模型由 Ollama 管）', async () => {
+  it('★ 云端识别时不出现这个下拉（它要上传音频，不是一个「本机模型」）', async () => {
     const html = await renderEmpty({
-      status: 'idle', missing: [], engine: 'qwen', sizeMb: 1024, catalog: CATALOG, downloaded: [], modelId: 'small',
+      status: 'idle', missing: [], engine: 'cloud', sizeMb: 0, catalog: CATALOG, downloaded: ['small'], modelId: 'small',
     });
     assert.doesNotMatch(html, /<select/);
-    assert.doesNotMatch(html, /本机识别模型/);
-    // 仍然要给出按钮：不显示下拉不等于这条路不可用。
-    assert.match(html, />识别这一集<\/button>/);
+    assert.match(html, /上传音频/);
+    assert.match(html, />云端识别<\/button>/);
   });
 
-  it('★ 两个都已下载时，一个「需下载」都不许出现', async () => {
+  it('★ 全部都就绪时，一个「需下载」都不许出现', async () => {
+    const catalog = CATALOG.map((item) => ({ ...item, downloaded: true }));
     const html = await renderEmpty({
-      status: 'idle', missing: [], catalog: CATALOG, downloaded: ['small', 'cohere-nano'], modelId: 'small', sizeMb: 181,
+      status: 'idle', missing: [], catalog, downloaded: ['small', 'cohere-nano'], modelId: 'small', sizeMb: 181,
     });
     assert.match(html, /Whisper small（推荐）（已就绪）/);
     assert.match(html, /Cohere Transcribe 2 Nano（已就绪）/);
+    assert.match(html, /Qwen3-ASR 0.6B[^<]*（已就绪）/);
     assert.doesNotMatch(html, /需下载/);
   });
 });

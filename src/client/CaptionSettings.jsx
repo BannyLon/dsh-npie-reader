@@ -106,7 +106,7 @@ export function CaptionSettings({ api, settings, onChange, notify }) {
         <div className="npr-settings-model-row">
           <div>
             <h4>识别引擎</h4>
-            <p>自动：有 Ollama 就用本机 Qwen3-ASR，否则用插件自管的 Whisper。</p>
+            <p>自动：有 Ollama 就用 Qwen3-ASR，否则用插件自管的 CrispASR。具体用哪个模型在字幕面板里选。</p>
           </div>
           <span className="npr-set-field is-select">
             <select aria-label="识别引擎" value={engine} onChange={(event) => onChange({ asrEngine: event.target.value })}>
@@ -115,7 +115,7 @@ export function CaptionSettings({ api, settings, onChange, notify }) {
                 本机 Qwen3-ASR 0.6B{tag(qwen.hasModel, qwen.running ? '缺模型' : 'Ollama 没运行')}
               </option>
               <option value="whisper">
-                本机 Whisper{tag(info?.whisperReady, '缺 ffmpeg 或模型')}
+                本机 CrispASR（Whisper / Cohere）{tag(info?.whisperReady, '缺 ffmpeg 或模型')}
               </option>
               <option value="cloud">
                 云端识别{tag(info?.cloud?.configured, '未填 Key')}
