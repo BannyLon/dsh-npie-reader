@@ -1,9 +1,10 @@
 # Changelog
 
-## 0.93.2 — 2026-12-13（未发布）
+## 0.93.2 — 2026-12-13
 
-> 基线 commit `be1fabb`（v0.92.0）。三批改动同属这一版：模型与引擎（0.93.0）、
-> 选择器（0.93.1）、下载阶段的进度与取消（0.93.2）。
+> 基线 commit `be1fabb`（v0.92.0）。四批改动同属这一版：模型与引擎（0.93.0）、
+> 选择器（0.93.1）、下载阶段的进度与取消（0.93.2）、持久化守卫（0.93.2，走
+> `fix/store-data-loss-guard` 分支单独评审后合入）。
 
 ### 本机识别多一个模型：Cohere Transcribe 2 Nano
 
@@ -61,14 +62,28 @@
 - 取消与失败分开：中止时 `fetch` 抛 `AbortError`，旧路径会显示「识别没完成：This operation was aborted」；现在落成 `cancelled`，空态回到「再试一次」。
 - 面板 `preparing` 阶段多一个「取消下载」按钮（`npr-btn`），客户端先自己收口再叫宿主停（一次 Remote 往返要几百毫秒，等回来才改状态会看到进度条继续走）。
 
+### 持久化守卫：禁止「没有读数就写数」（0.93.2）
+
+> 2026-12-13 两次事故：`data.json` 被 290 字节的默认值覆盖，丢约 7 周订阅与阅读记录。
+> 两个缺陷都不会让任何测试变红，因为形状相同 —— **没有读数就写数**。
+
+- `RssStore.load()` 遇 ENOENT 时原实现直接把内存设成 `defaults()` 返回，`corrupt` 仍是 false ⇒ 之后任意一次 `touch()`（翻页、收藏、改设置）就把默认值原子写回磁盘。「文件不存在」与「数据本来是空的」正确处置相反，原实现当成同一件事。
+- `flush()` 原来没有「加载完成」闸门。`load()` 是异步的（`readFile` 至少一个 tick），`touch()` 可在它读完前触发保存，那一刻内存里是构造函数里的 `defaults()`。新增 `loaded` 标记，`flush()` 开头据此拒绝写盘；`reset()` 显式置真（它本来就要写默认值，否则新闸门会把它变成静默空操作）。
+- ENOENT 分两种：目录里没有任何 `data.json*` 痕迹 = 真·新用户，照旧静默建默认值；有 `.bak-` / `.corrupt-` 痕迹 = 丢过数据的老用户，置 `corrupt`、**不写盘**并告警，让界面能说「你的文件不见了，我找到了备份但没有自作主张恢复」。
+- `flush()` 写盘前按天留一份 `data.json.daily-<YYYY-MM-DD>`。`rename` 是原子的，但也意味旧文件瞬间消失；此前只有 `reset()` 留备份，而 `reset()` 在插件里没有任何调用者 ⇒ 正常路径下磁盘上永远只有一份，一次误写无可挽回。按「天」而非「每次写」：`flush()` 由 500ms 去抖驱动，一次阅读会写很多次。
+- `paper-store` 的索引同样留当日备份；`cache-budget` 把 `.daily-` 纳入体积统计与清理 —— 漏掉它目录只增不减，且 `GET /cache` 报的「备份占了多少」会系统性偏小，而那个数字正是用户判断要不要清的依据。`daily` 计数与 `bak-` 分开（14 天 / 5 份）。
+- 新增 `scripts/check-store-guards.mjs` 并挂进 `verify-all`（60s 闸门）：按**形状**扫所有自己管数据文件的 store —— 有写盘方法必须有「已成功读过」标记、ENOENT 不得与「损坏」混为一谈、`rename` 原子替换前必须留备份。按形状而非文件名判定，新加的 store 自动被覆盖。
+
 ### 判据
 
-- `npm run verify`：10 项门禁全过；`npm test` 4420/4420 通过（新增 20 条：`parseSrt` 4、`buildHotwords` 3、模型表 2、cohere 参数 2、选择器渲染 3、`asrModelId` 校验 2、下载阶段渲染 3、`cancelAsrSetup` 2 与契约快照 1）。
+- `npm run verify`：10 项门禁全过（含新增的 `store-guards`，41 ms）。
+- `npm test` 4420/4420 通过。本版新增：ASR 侧 20 条（`parseSrt` 4、`buildHotwords` 3、模型表 2、cohere 参数 2、选择器渲染 3、`asrModelId` 校验 2、下载阶段渲染 3、`cancelAsrSetup` 2 与契约快照 1）；持久化守卫 6 条（加载中不写、ENOENT 与损坏分开、按天备份、真·新用户照建默认值、`reset` 仍放行、写盘后标记就位）。
+- `check-store-guards.mjs`：2 个 store 全部满足 A/B/C 判据（闸门 / ENOENT 区分 / 写前备份）。
 - 端到端：`recognizeSlice(family: 'cohere_v2')` 跑真实引擎 + 模型，5 分钟片出 31 段，首段 300 s、单调不倒退、最长 187 字。
 
 ### 未做
 
-- 未合并到 `main`、未发布 npm、未改 `DEFAULT_MODEL_ID`、未加 VAD、未加繁转简。
+- 未改 `DEFAULT_MODEL_ID`、未加 VAD、未做繁转简、未把 `.daily-` 备份暴露到设置页（只由 `GET /cache` 汇总）。
 
 ## 0.92.0 — 2026-11-26
 
