@@ -92,6 +92,7 @@ async function renderEmpty(asr, options = {}) {
     asr: { status: 'idle', ...asr },
     onTranscribe: () => {},
     onCancelTranscribe: () => {},
+    onCancelPrepare: () => {},
     onFetch: () => {},
     onTranslate: () => {},
     onCycleLang: () => {},
@@ -154,7 +155,7 @@ describe('没字幕时的识别入口（0.84.0 起三档引擎）', () => {
     const html = await renderEmpty({ status: 'preparing', stage: 'model', progress: 0.42 });
     assert.match(html, /role="progressbar"/);
     assert.match(html, /42%/);
-    assert.match(html, /正在下载识别模型/);
+    assert.match(html, /下载识别模型/);
     assert.doesNotMatch(html, />识别这一集</);
   });
 
@@ -276,5 +277,57 @@ describe('识别模型选择器（0.93.0 / 0.93.1）', () => {
     assert.match(html, /Cohere Transcribe 2 Nano（已就绪）/);
     assert.match(html, /Qwen3-ASR 0.6B[^<]*（已就绪）/);
     assert.doesNotMatch(html, /需下载/);
+  });
+});
+
+/**
+ * 下载阶段的进度与出口（0.93.2）。
+ *
+ * ★ 为什么这几条要单独钉：用户看到的原话是「点击识别直接进入下载识别引擎，
+ *   不显示下载进度，也不能取消下载」。两个都不是文案问题 ——
+ *   ① 旧代码画的是**总进度**，引擎被压进 0–8%，19 MB 下完 4 px 的条只走 0.3 px；
+ *   ② 旧代码在 preparing 阶段不渲染任何按钮，慢网络下只能杀进程。
+ *   界面在两种写法下都「有进度条、有文字」，所以只断言「存在进度条」永远绿。
+ * ★ 反向对照：把 `stageProgress` 换成 `progress`，第一条的 40% 会变成 3%，
+ *   断言必红 —— 这正是「看不见在动」的量化形式。
+ */
+describe('下载阶段的进度与取消（0.93.2）', () => {
+  it('引擎阶段：报段内百分比与真实字节，并给「取消下载」', async () => {
+    const html = await renderEmpty({
+      status: 'preparing', stage: 'engine', progress: 0.032, stageProgress: 0.4,
+      gotBytes: 7_760_691, totalBytes: 19_351_862, sizeMb: 181,
+    });
+    assert.match(html, /下载识别引擎/);
+    // 段内 40%，不是总进度 3%。
+    assert.match(html, /（40%）/);
+    assert.doesNotMatch(html, /（3%）/);
+    // 真实字节：7.4 / 18.5 MB（19_351_862 B）。
+    assert.match(html, /7\.4 MB \/ 18\.5 MB/);
+    assert.match(html, /aria-valuenow="40"/);
+    // ★ 旧的写死文案必须消失：它既没有百分比，也把 19.4 MB 说成 18 MB。
+    assert.doesNotMatch(html, /约 18 MB/);
+    assert.match(html, />取消下载<\/button>/);
+    // 下载阶段不许出现「识别这一集」：点了也只会再排一次队。
+    assert.doesNotMatch(html, />识别这一集<\/button>/);
+  });
+
+  it('模型阶段：点名模型，字节与百分比都跟着走', async () => {
+    const html = await renderEmpty({
+      status: 'preparing', stage: 'model', progress: 0.08 + 0.92 * 0.23, stageProgress: 0.23,
+      gotBytes: 41 * 1024 * 1024, totalBytes: 181 * 1024 * 1024, sizeMb: 181, modelName: 'Whisper small（推荐）',
+    });
+    assert.match(html, /下载识别模型 Whisper small/);
+    assert.match(html, /41\.0 MB \/ 181\.0 MB/);
+    assert.match(html, /（23%）/);
+  });
+
+  it('★ 服务端不给 content-length 时只报已下载，不编一个百分比占位', async () => {
+    const html = await renderEmpty({
+      status: 'preparing', stage: 'engine', progress: 0, stageProgress: 0, gotBytes: 3 * 1024 * 1024, totalBytes: 0,
+    });
+    assert.match(html, /已下载 3\.0 MB/);
+    assert.doesNotMatch(html, /\/ 0\.0 MB/);
+    // 出口仍要在：没法报进度不代表没法取消。
+    assert.match(html, />取消下载<\/button>/);
   });
 });

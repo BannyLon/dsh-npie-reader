@@ -58,6 +58,8 @@ const TYPERT_REMOTE = {
      */
     method('asrStatus', false),
     method('prepareAsr'),
+    /* ★ 零业务参数：`cancelAsrSetup()` 取消的是「全机唯一那次准备」，不带集与模型。 */
+    method('cancelAsrSetup', false),
     method('startTranscription'),
     method('transcriptionStatus'),
     method('cancelTranscription'),
@@ -180,6 +182,14 @@ function registerReader(ctx) {
      *   客户端不需要知道「这台机器有 Ollama 还是有 ffmpeg」。
      */
     prepareAsr: (modelId, engine) => call('prepareAsr', { modelId, engine }),
+    /**
+     * 取消正在进行的引擎/模型下载（0.93.2）。
+     *
+     * ★ 与 `cancelTranscription` 分开：这条取消的是**全局一次**的准备（19 MB 引擎 +
+     *   最多 504 MB 模型），那条取消的是**某一集**的识别。合成一个会让「取消了下载，
+     *   结果把正在跑的那一集也停了」。
+     */
+    cancelAsrSetup: () => call('cancelAsrSetup'),
     startTranscription: (key, modelId, engine) => call('startTranscription', { key, modelId, engine }),
     transcriptionStatus: (key) => call('transcriptionStatus', { key }),
     cancelTranscription: (key) => call('cancelTranscription', { key }),

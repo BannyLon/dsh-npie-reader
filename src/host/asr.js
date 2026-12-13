@@ -381,6 +381,10 @@ export async function ensureEngine({ dataDir, log = () => {}, onProgress, signal
       await chmod(dirs.engineBin, 0o755).catch(() => undefined);
       break;
     } catch (error) {
+      // ★ 用户点了取消就**别再试下一个镜像**：这个循环会吞掉所有错误换镜像重来，
+      //   于是「取消」等于「悄悄从下一个源重下 19 MB」，界面还会停在准备中。
+      //   中止是唯一必须穿透的失败，其余才该换源。
+      if (signal?.aborted) throw error;
       lastError = error;
       log(`[识别] 引擎下载失败（${mirror || '直连'}）：${error?.message ?? error}`);
     }

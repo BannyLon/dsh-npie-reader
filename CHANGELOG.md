@@ -1,8 +1,9 @@
 # Changelog
 
-## 0.93.0 — 2026-12-13（未发布）
+## 0.93.2 — 2026-12-13（未发布）
 
-> 基线 commit `be1fabb`（v0.92.0）。本版只动「本机识别」这一档，不改其它功能。
+> 基线 commit `be1fabb`（v0.92.0）。三批改动同属这一版：模型与引擎（0.93.0）、
+> 选择器（0.93.1）、下载阶段的进度与取消（0.93.2）。
 
 ### 本机识别多一个模型：Cohere Transcribe 2 Nano
 
@@ -47,9 +48,22 @@
 - **顺手修掉一个真实缺陷**：`ready` 只要求**任意**一个模型已下载。选了未下载的 cohere-nano 时，旧逻辑会跳过准备阶段，直接吃 409「识别模型不在」—— 而用户点的正是「识别这一集」。现在客户端先判「选中的那个在不在」，不在就补一次准备；409 文案也改成点名模型与体积。
 - 体积文案跟着选中项走（原来按 `defaultModel` 算：选了 504 MB 的 Cohere，界面还写「约 181 MB」）。
 
+### 下载阶段：看得见的进度 + 能取消（0.93.2）
+
+> 现场反馈：「点击识别直接进入下载识别引擎，不显示下载进度，也不能取消下载」。
+> 两个都不是文案问题：旧代码画的是**总进度**，19 MB 的引擎被压进 0–8% 里 ——
+> 4 px 的条走 0.3 px，视觉上等于没动，文案还写死「约 18 MB…」连百分比都没有；
+> 而 `preparing` 阶段**不渲染任何按钮**，慢网络下唯一出路是杀进程。
+
+- `asrSetup` 新增 `stageProgress` / `gotBytes` / `totalBytes`：总进度仍留作判断，但界面画**当前这一段自己**的进度，并把真实字节摊出来（`7.4 / 18.5 MB（40%）`）。服务端不给 `content-length` 时只报「已下载 X MB」，不编一个假百分比。
+- `prepareAsr` 这次真的把 `signal` 传下去（`ensureEngine` / `ensureModel` / `pullOllamaModel` 本来就收 `signal`，之前没人给）；新增 `cancelAsrSetup()`，只中止下载、**不删** `.part`，取消后重试接着下。
+- `ensureEngine` 的镜像循环现在会**穿透中止**：原来它把所有错误都吞掉换下一个源重来 —— 取消等于悄悄从下一个源重下 19 MB，界面还停在准备中。
+- 取消与失败分开：中止时 `fetch` 抛 `AbortError`，旧路径会显示「识别没完成：This operation was aborted」；现在落成 `cancelled`，空态回到「再试一次」。
+- 面板 `preparing` 阶段多一个「取消下载」按钮（`npr-btn`），客户端先自己收口再叫宿主停（一次 Remote 往返要几百毫秒，等回来才改状态会看到进度条继续走）。
+
 ### 判据
 
-- `npm run verify`：10 项门禁全过；`npm test` 4411/4411 通过（新增 16 条：`parseSrt` 4、`buildHotwords` 3、模型表 2、cohere 参数 2、选择器渲染 3、`asrModelId` 校验 2）。
+- `npm run verify`：10 项门禁全过；`npm test` 4420/4420 通过（新增 20 条：`parseSrt` 4、`buildHotwords` 3、模型表 2、cohere 参数 2、选择器渲染 3、`asrModelId` 校验 2、下载阶段渲染 3、`cancelAsrSetup` 2 与契约快照 1）。
 - 端到端：`recognizeSlice(family: 'cohere_v2')` 跑真实引擎 + 模型，5 分钟片出 31 段，首段 300 s、单调不倒退、最长 187 字。
 
 ### 未做

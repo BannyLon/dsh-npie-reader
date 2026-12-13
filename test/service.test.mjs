@@ -87,7 +87,7 @@ function boot(options = {}) {
 }
 
 const REMOTE_METHODS = [
-  'addCatalogSource', 'addSubscription', 'aiModelInfo', 'asrStatus', 'backfillSubscription', 'cancelTranscription',
+  'addCatalogSource', 'addSubscription', 'aiModelInfo', 'asrStatus', 'backfillSubscription', 'cancelAsrSetup', 'cancelTranscription',
   'entryMeta', 'episodeDigest', 'fetchFullText',
   'generateVersion', 'getArticle', 'getSettings', 'getTranscript', 'getTranscriptTranslation', 'getVersionContent', 'listAiModels', 'listCatalog', 'listChannels', 'listEntries',
   'listSubscriptions', 'opmlExport', 'opmlImport', 'opmlPreview', 'prepareAsr', 'prepareChat', 'probeCatalogService',
@@ -3243,5 +3243,41 @@ describe('translateTranscriptBatch / getTranscriptTranslation', () => {
     const after = await service.getTranscriptTranslation({ key: 'feed:tr4' });
     assert.equal(after.done, false);
     assert.deepEqual(after.translations, ['', '', '']);
+  });
+});
+
+/**
+ * 取消引擎/模型下载（0.93.2）。
+ *
+ * ★ 为什么这条值得存在：`cancelAsrSetup` 只做两件事 —— 触发 `abort()`、把状态改成
+ *   `cancelled`。两件事都**不会抛错**，所以「取消不生效」在日志里一个字都没有：
+ *   界面回到空态，后台继续把 504 MB 下完。只有直接断言「abort 真的被调了」能拦住它。
+ * ★ 反向对照：把 `status === 'downloading'` 这个条件去掉，第二条必红 ——
+ *   那会把已经装好的环境打回「已取消」，用户看到「再试一次」，以为要重下。
+ */
+describe('cancelAsrSetup', () => {
+  it('中止正在跑的那次准备，并把状态收口成 cancelled', async () => {
+    const { service } = boot();
+    const controller = new AbortController();
+    let aborted = false;
+    controller.signal.addEventListener('abort', () => { aborted = true; });
+    service.asrSetupAbort = controller;
+    service.asrSetup = {
+      status: 'downloading', stage: 'engine', progress: 0.02, stageProgress: 0.25, gotBytes: 4_800_000, totalBytes: 19_351_862, error: '', modelId: 'small',
+    };
+    const snapshot = await service.cancelAsrSetup();
+    assert.equal(aborted, true, 'abort 没有被触发：下载只会在后台继续');
+    assert.equal(controller.signal.aborted, true);
+    assert.equal(snapshot.status, 'cancelled');
+    assert.equal(snapshot.stage, '');
+    // 续传要靠 `.part` 还在，所以取消只改状态，不许顺手删 modelId。
+    assert.equal(snapshot.modelId, 'small');
+  });
+
+  it('★ 已经 ready 的环境不被打回 cancelled（取消的是下载，不是装好的环境）', async () => {
+    const { service } = boot();
+    service.asrSetup = { status: 'ready', stage: '', progress: 1, stageProgress: 1, gotBytes: 0, totalBytes: 0, error: '', modelId: 'small' };
+    const snapshot = await service.cancelAsrSetup();
+    assert.equal(snapshot.status, 'ready');
   });
 });

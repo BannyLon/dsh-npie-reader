@@ -2075,6 +2075,7 @@ export function ReaderPage({ api, SessionProvider, renderSlot }) {
         stage: engine === 'qwen' ? 'model' : 'engine',
         error: '',
         sizeMb,
+        modelName: picked?.name ?? '',
         catalog: catalog.length > 0 ? catalog : previous.catalog,
         downloaded,
         modelId,
@@ -2094,9 +2095,25 @@ export function ReaderPage({ api, SessionProvider, renderSlot }) {
             ...previous,
             status: 'preparing',
             progress: status.setup?.progress ?? 0,
+            /**
+             * ★ 条与百分比都用**段内**进度（0.93.2）：总进度里引擎只占 0–8%，
+             *   19 MB 下完条只走 0.3 px —— 用户看到的是「没动」。
+             */
+            stageProgress: status.setup?.stageProgress ?? 0,
+            gotBytes: status.setup?.gotBytes ?? 0,
+            totalBytes: status.setup?.totalBytes ?? 0,
             stage: status.setup?.stage ?? '',
           }));
           if (status.setup?.status === 'ready') break;
+          /**
+           * ★ 取消（0.93.2）：宿主那边被 abort 之后把 `status` 写成 `cancelled`。
+           *   不在这里收口的话，这个循环会一直转下去 —— 界面上状态被写成
+           *   `cancelled` 之后又被下一轮 `preparing` 盖回去，看起来「取消没反应」。
+           */
+          if (status.setup?.status === 'cancelled') {
+            setAsr((previous) => ({ ...previous, status: 'cancelled', progress: 0, stage: '', error: '' }));
+            return;
+          }
           if (status.setup?.status === 'error') throw new Error(status.setup.error || '下载没成功');
         }
       }
@@ -2172,6 +2189,26 @@ export function ReaderPage({ api, SessionProvider, renderSlot }) {
   }, [api, asr.catalog]);
 
   /** 停掉识别。宿主侧停止失败也不用提示：那一轮的轮询会自己走到 `cancelled`。 */
+  /**
+   * 取消正在下载的引擎/模型（0.93.2）。
+   *
+   * ★ 先自己收口、再叫宿主停：`cancelAsrSetup` 是一次 Remote 往返，慢的时候要几百
+   *   毫秒。等它回来才改状态的话，用户点了「取消」会先看到进度条继续走 —— 然后
+   *   以为没生效、再点一次。
+   * ★ `asrTicket` 自增让**在跑的那一轮轮询**作废（它每轮都查 `alive()`），否则那一轮
+   *   回来后会把 `status` 又写回 `preparing`。
+   */
+  const cancelPrepare = useCallback(async () => {
+    asrTicket.current += 1;
+    setAsr((previous) => ({ ...previous, status: 'cancelled', progress: 0, stageProgress: 0, stage: '', error: '' }));
+    if (typeof api?.cancelAsrSetup !== 'function') return;
+    try {
+      await api.cancelAsrSetup();
+    } catch {
+      // 宿主那边可能已经下完或者已经结束；用户要的结果（别再下）已经达成。
+    }
+  }, [api]);
+
   const cancelTranscribe = useCallback(async () => {
     if (audioKey === '' || typeof api?.cancelTranscription !== 'function') return;
     try {
@@ -3504,6 +3541,7 @@ export function ReaderPage({ api, SessionProvider, renderSlot }) {
                         onTranscribe={() => void transcribe()}
                         onSelectModel={chooseAsrModel}
                         onCancelTranscribe={() => void cancelTranscribe()}
+                        onCancelPrepare={() => void cancelPrepare()}
                         onFetch={() => void loadTranscript({ refresh: true })}
                         focus={focus}
                       />

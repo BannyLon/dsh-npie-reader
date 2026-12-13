@@ -443,7 +443,19 @@ export class RssService {
      * ★ 状态存在内存里，不落盘：进程重启后「正在识别」这件事本来就不成立了 ——
      *   落盘反而会让界面在重开时看到一个永远不动的 43%。
      */
-    this.asrSetup = { status: 'idle', stage: '', progress: 0, error: '', modelId: '' };
+    /**
+     * `progress` 是**两段合起来**的总进度（引擎占 0–8%、模型占 8–100%），用来判断
+     * 「还要不要等」。`stageProgress` 是**当前这一段自己的**进度（0→1）。
+     *
+     * ★ 为什么两个都要（0.93.2）：只报总进度时，19 MB 的引擎阶段整段落在 0–8% 里 ——
+     *   4 px 的进度条上只有 0.3 px，界面上看起来完全没动，用户以为卡死。面板用
+     *   `stageProgress` 画条与百分比，才看得见引擎那一段在走。
+     */
+    this.asrSetup = {
+      status: 'idle', stage: '', progress: 0, stageProgress: 0, gotBytes: 0, totalBytes: 0, error: '', modelId: '',
+    };
+    /** 正在跑的那次准备（下载引擎/模型）的中止器；`cancelAsrSetup` 靠它真停。 */
+    this.asrSetupAbort = null;
     this.asrJobs = new Map();
     /**
      * 重排电子书的解析缓存（EPUB / MOBI / AZW3 / TXT）。
@@ -2554,6 +2566,18 @@ export class RssService {
       return { ...this.asrSetup };
     }
 
+    /**
+     * 这一次准备的中止器（0.93.2）。
+     *
+     * ★ 取消必须能**真停**：`fetchToFile` 与 `pullOllamaModel` 都吃 `signal`，
+     *   不给它们一个可中止的 signal，「取消」就只是把界面改回空态，后台照样下完
+     *   19 MB + 504 MB —— 用户会以为取消没用，而他也确实没法停。
+     * ★ 半截文件留着（`.part`）：下一次接着下，不从 0 开始。
+     */
+    const controller = new AbortController();
+    this.asrSetupAbort = controller;
+    const signal = controller.signal;
+
     if (engine === 'qwen') {
       if (!status.ollama.running) {
         throw new AsrError(`Ollama 没在运行：${status.ollama.error || '请先打开 Ollama 应用'}`, 409, 'ASR_OLLAMA_DOWN');
@@ -2562,7 +2586,9 @@ export class RssService {
         this.asrSetup = { status: 'ready', stage: '', progress: 1, error: '', modelId: OLLAMA_ASR_MODEL.name, engine };
         return { ...this.asrSetup };
       }
-      const state = { status: 'downloading', stage: 'model', progress: 0, error: '', modelId: OLLAMA_ASR_MODEL.name, engine };
+      const state = {
+        status: 'downloading', stage: 'model', progress: 0, stageProgress: 0, gotBytes: 0, totalBytes: 0, error: '', modelId: OLLAMA_ASR_MODEL.name, engine,
+      };
       this.asrSetup = state;
       void (async () => {
         let lastError = null;
@@ -2570,18 +2596,35 @@ export class RssService {
           try {
             state.modelId = name;
             state.progress = 0;
+            state.stageProgress = 0;
             await pullOllamaModel({
               baseUrl: this.ollamaBase(),
               model: name,
-              onProgress: (ratio) => { state.progress = Math.min(1, ratio); },
+              signal,
+              onProgress: (ratio) => {
+                state.progress = Math.min(1, ratio);
+                state.stageProgress = Math.min(1, ratio);
+              },
             });
             lastError = null;
             break;
           } catch (error) {
+            // 取消不是「换下一个名字」：它是用户的决定，必须直接结束。
+            if (signal.aborted) {
+              state.status = 'cancelled';
+              state.stage = '';
+              state.stageProgress = 0;
+              return;
+            }
             // 官方短名在 registry 里不存在时，`/api/pull` 会立刻回 error —— 换下一个名字。
             lastError = error;
             this.ctx.logger.info(`[识别] 拉取 ${name} 失败：${error?.message ?? String(error)}`);
           }
+        }
+        if (signal.aborted) {
+          state.status = 'cancelled';
+          state.stage = '';
+          return;
         }
         if (lastError !== null) {
           state.status = 'error';
@@ -2591,38 +2634,93 @@ export class RssService {
         state.status = 'ready';
         state.stage = '';
         state.progress = 1;
+        state.stageProgress = 1;
       })();
       return { ...state };
     }
 
     const dataDir = pluginDataDir();
     const log = message => this.ctx.logger.info(message);
-    const state = { status: 'downloading', stage: 'engine', progress: 0, error: '', modelId, engine: 'whisper' };
+    const state = {
+      status: 'downloading', stage: 'engine', progress: 0, stageProgress: 0, gotBytes: 0, totalBytes: 0, error: '', modelId, engine: 'whisper',
+    };
     this.asrSetup = state;
     void (async () => {
       try {
         await ensureEngine({
           dataDir,
           log,
-          onProgress: (ratio) => { state.progress = Math.min(0.08, ratio * 0.08); },
+          signal,
+          onProgress: (ratio, got, total) => {
+            state.progress = Math.min(0.08, ratio * 0.08);
+            state.stageProgress = Math.min(1, ratio);
+            state.gotBytes = got ?? 0;
+            state.totalBytes = total ?? 0;
+          },
         });
+        // 换段：字节数归零，否则界面会把「引擎下完 19 MB」当成模型的进度显示。
         state.stage = 'model';
+        state.stageProgress = 0;
+        state.gotBytes = 0;
+        state.totalBytes = 0;
         await ensureModel({
           dataDir,
           modelId,
           log,
-          onProgress: (ratio) => { state.progress = 0.08 + ratio * 0.92; },
+          signal,
+          onProgress: (ratio, got, total) => {
+            state.progress = 0.08 + ratio * 0.92;
+            state.stageProgress = Math.min(1, ratio);
+            state.gotBytes = got ?? 0;
+            state.totalBytes = total ?? 0;
+          },
         });
         state.status = 'ready';
         state.stage = '';
         state.progress = 1;
+        state.stageProgress = 1;
       } catch (error) {
+        /**
+         * 取消与失败必须分开（0.93.2）：中止时 `fetch` 抛的是 `AbortError`，
+         * 落进「error」分支会让界面显示「识别没完成：This operation was aborted」——
+         * 用户点了取消，却看到一条像出错的英文报错。
+         */
+        if (signal.aborted) {
+          state.status = 'cancelled';
+          state.stage = '';
+          state.stageProgress = 0;
+          state.error = '';
+          log('[识别] 准备已取消');
+          return;
+        }
         state.status = 'error';
         state.error = error?.message ?? String(error);
         log(`[识别] 准备失败：${state.error}`);
       }
     })();
     return { ...state };
+  }
+
+  /**
+   * 取消「准备环境」（下载引擎 / 模型）。
+   *
+   * ★ 为什么必须有（0.93.2）：引擎 19 MB、模型 181–504 MB，慢网络上要几分钟到
+   *   一小时（GitHub 直连在国内经常只有几 KB/s）。没有取消入口时，用户唯一的
+   *   出路是杀进程 —— 而这会把已经下了一半的 `.part` 一起留在半路。
+   * ★ 只中止下载，**不删** `.part`：取消后重新点识别应该接着下，不是从 0 开始。
+   * ★ 返回当前快照：界面要立刻有东西可画，不用等下一轮轮询。
+   */
+  async cancelAsrSetup() {
+    await this.ready;
+    this.asrSetupAbort?.abort();
+    this.asrSetupAbort = null;
+    // 已经 ready 的不要被打回 idle：取消的是「正在下的那一轮」，不是「已经装好的环境」。
+    if (this.asrSetup.status === 'downloading') {
+      this.asrSetup = {
+        ...this.asrSetup, status: 'cancelled', stage: '', stageProgress: 0, progress: 0, error: '',
+      };
+    }
+    return { ...this.asrSetup };
   }
 
   /** 任务快照（给 Remote 用）。`preview` 是最近几段，让「在跑」有可读的证据。 */
@@ -5455,7 +5553,7 @@ export class RssService {
   const names = [
     'listChannels', 'listEntries', 'searchArticles', 'searchAll', 'getArticle', 'entryMeta', 'getVersionContent',
     'getTranscript', 'getTranscriptTranslation', 'translateTranscriptBatch',
-    'asrStatus', 'prepareAsr', 'startTranscription', 'transcriptionStatus', 'cancelTranscription',
+    'asrStatus', 'prepareAsr', 'cancelAsrSetup', 'startTranscription', 'transcriptionStatus', 'cancelTranscription',
     // 0.84.0：AI 导读 + 平台链接解析（`saveAsrConfig` 在下面设置那一组）。
     'episodeDigest', 'resolveSubscription',
     'generateVersion', 'fetchFullText', 'refresh', 'listSubscriptions', 'addSubscription',

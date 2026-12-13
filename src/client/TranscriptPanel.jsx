@@ -78,6 +78,11 @@ export function TranscriptPanel({
   asr = { status: 'idle' },
   onTranscribe, onCancelTranscribe,
   /**
+   * 取消下载（0.93.2）。与 `onCancelTranscribe` 分开：这条停的是「下引擎/模型」，
+   * 那条停的是「这一集的识别」。下载阶段没有出口时，唯一出路是杀进程。
+   */
+  onCancelPrepare,
+  /**
    * 换识别模型（0.93.0）：参数是 `ASR_MODELS` 里的 id。
    *
    * ★ 与 `onTranscribe` 分开：选择要在**识别之前**就生效并记住（宿主写设置），
@@ -503,19 +508,56 @@ export function TranscriptPanel({
             ★ 三种状态（准备中 / 识别中 / 可开始）只换说明与按钮，不换容器高度：
               否则点一下按钮，面板会跳一下。
           */}
-          {asr.status === 'preparing' && (
-            <>
-              <p className="npr-tr-hint" role="status">
-                {asr.stage === 'model'
-                  ? `正在下载识别模型（${Math.round((asr.progress ?? 0) * 100)}%）· 可以先去听，下完自动接着识别`
-                  : '正在下载识别引擎（约 18 MB）…'}
-              </p>
-              <div className="npr-tr-bar" role="progressbar" aria-valuenow={Math.round((asr.progress ?? 0) * 100)}
-                aria-valuemin={0} aria-valuemax={100}>
-                <span style={{ width: `${Math.min(100, Math.max(0, (asr.progress ?? 0) * 100))}%` }} />
-              </div>
-            </>
-          )}
+          {asr.status === 'preparing' && (() => {
+            /**
+             * 下载进度（0.93.2 重做）。
+             *
+             * ★ 原来的写法有两个真问题，用户看到的是「点了识别就在下，但没有进度、
+             *   也不能取消」：
+             *   ① 进度条画的是**总进度**，而引擎那一段被压进 0–8% —— 19 MB 下完，
+             *      4 px 的条只走了 0.3 px，视觉上等于没动；引擎阶段那句文案还写死
+             *      「约 18 MB…」，连百分比都没有。
+             *   ② 只有「识别中」有停止按钮，下载阶段没有任何出口 —— 慢网络下只能杀进程。
+             * ★ 现在画的是**当前这一段自己的**进度（`stageProgress`），并把真实字节数
+             *   摆出来：`7.4 / 18.5 MB（40%）`。「在动」这件事必须能被看见。
+             */
+            const stage = asr.stage === 'model' ? 'model' : 'engine';
+            const ratio = Math.min(1, Math.max(0, asr.stageProgress ?? asr.progress ?? 0));
+            const percent = Math.round(ratio * 100);
+            const mb = (bytes) => {
+              const n = Number(bytes ?? 0);
+              return n >= 1024 * 1024 * 1024 ? `${(n / 1024 / 1024 / 1024).toFixed(1)} GB` : `${(n / 1024 / 1024).toFixed(1)} MB`;
+            };
+            const got = Number(asr.gotBytes ?? 0);
+            const total = Number(asr.totalBytes ?? 0);
+            /**
+             * ★ 模型名去掉末尾的「（推荐）」再上这一行（0.93.2）：
+             *   `正在下载识别模型（Whisper small（推荐））· 41.0 MB / 181.0 MB（23%）`
+             *   在 340px 的侧栏里会顶到右边缘被裁掉（真机截图复核过）。括号里的
+             *   「推荐」是选模型时的信息，下载时没有用。
+             */
+            const shortName = String(asr.modelName ?? '').replace(/（[^）]*）\s*$/, '').trim();
+            const what = stage === 'model'
+              ? `识别模型${shortName ? ` ${shortName}` : ''}`
+              : '识别引擎';
+            // 服务端不给 content-length 时只报已下字节 —— 编一个 0% 比不报更糟。
+            const amount = total > 0
+              ? `${mb(got)} / ${mb(total)}（${percent}%）`
+              : got > 0
+                ? `已下载 ${mb(got)}`
+                : `${percent}%`;
+            return (
+              <>
+                <p className="npr-tr-hint" role="status">下载{what} · {amount}</p>
+                <div className="npr-tr-bar" role="progressbar" aria-valuenow={percent}
+                  aria-valuemin={0} aria-valuemax={100} aria-valuetext={`${what} ${percent}%`}>
+                  <span style={{ width: `${percent}%` }} />
+                </div>
+                {/* 下载阶段的出口：引擎 19 MB、模型最多 504 MB，慢网络上要很久。 */}
+                <button type="button" className="npr-btn" onClick={() => onCancelPrepare?.()}>取消下载</button>
+              </>
+            );
+          })()}
 
           {asr.status === 'running' && asr.total > 0 && (
             <>
