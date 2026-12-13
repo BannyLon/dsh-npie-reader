@@ -36,8 +36,13 @@
  * - `asrApiKey`：云端识别的 Key（0.84.0）。写者是 `saveAsrConfig`。
  *   ★ 与 `speechApiKey` 完全同一条理由：`getSettings()` 不把它交给渲染进程，
  *     所以设置页那份快照里它是空的 —— 提交回去就是「每点一次保存清空一次 Key」。
+ * - `asrModelId`：本机识别用哪个模型（0.93.0）。写者是**字幕面板**那个下拉。
+ *   ★ 设置页从没渲染过它（模型选择只出现在「这期没有字幕」那一块），所以它进
+ *     快照只是顺带；但如果用户开着设置弹窗、面板那边又换了模型（两个入口在不同
+ *     窗口时真会发生），点「保存」就会用旧快照把他的选择盖回去 —— 界面只说
+ *     「设置已保存」。与 `ebookReadMode` 同一条判据：**谁在写，就由谁独占**。
  */
-export const LIVE_WRITTEN_SETTINGS = Object.freeze(['bookSources', 'libraryListIds', 'speechApiKey', 'ebookReadMode', 'asrApiKey']);
+export const LIVE_WRITTEN_SETTINGS = Object.freeze(['bookSources', 'libraryListIds', 'speechApiKey', 'ebookReadMode', 'asrApiKey', 'asrModelId']);
 
 /**
  * 交给宿主 `saveSettings` 的 patch：整份 settings 去掉别人在写的字段。

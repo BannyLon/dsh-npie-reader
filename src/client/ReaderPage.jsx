@@ -1872,8 +1872,27 @@ export function ReaderPage({ api, SessionProvider, renderSlot }) {
      * 前者不能显示「都就绪」，后者不该显示「检查中」。
      */
     missing: undefined,
+    /**
+     * 模型选择（0.93.0）。三个字段各自回答一件事，不能合成一个：
+     *   `catalog`   —— 有哪些可选（含没下载的，`asrStatus().catalog`）；
+     *   `downloaded` —— 本机已经有哪几个（按 `asrStatus().models` 的 id）；
+     *   `modelId`   —— 这一个有人选了。
+     * ★ 只存 `modelId` 不够：面板要写「需下载 504 MB」还是「已就绪」，判据是
+     *   `downloaded`；写死读 `sizeMb` 会把「已下过」也说成要下载。
+     */
+    catalog: [],
+    downloaded: [],
+    modelId: '',
   });
   const asrTicket = useRef(0);
+  /**
+   * 面板上当前选中的识别模型（0.93.0）。
+   *
+   * ★ 单独放 ref：`transcribe` 是 `useCallback`，把 `asr.modelId` 写进依赖会让整段
+   *   轮询闭包每换一次模型就重建；而从闭包里读 `asr.modelId` 又会读到点按钮那一刻
+   *   的旧值 —— 用户在点之前刚换的模型会被忽略，表现是「选了没生效」。
+   */
+  const asrModelRef = useRef('');
   /**
    * AI 导读（0.84.0）。
    *
@@ -1962,17 +1981,36 @@ export function ReaderPage({ api, SessionProvider, renderSlot }) {
     let cancelled = false;
     api.asrStatus().then((status) => {
       if (cancelled) return;
+      const catalog = Array.isArray(status?.catalog) ? status.catalog : [];
+      /**
+       * 这一集用哪个模型（0.93.0）：上次选的 > 宿主推的默认 > 表里第一个。
+       * ★ 第一个判据要带 `catalog.some(...)`：设置里可能留着上一版删掉的模型 id，
+       *   直接把它塞进 `<select>` 的 value 会**静默显示第一项**（值没变、界面在说谎）。
+       */
+      const savedModelId = String(status?.modelId ?? '');
+      const chosenModelId = catalog.some((item) => item.id === savedModelId)
+        ? savedModelId
+        : (catalog.some((item) => item.id === status?.defaultModel) ? status.defaultModel : (catalog[0]?.id ?? ''));
+      asrModelRef.current = chosenModelId;
       setAsr((previous) => ({
         ...previous,
         missing: Array.isArray(status?.missing) ? status.missing : [],
+        catalog,
+        downloaded: (Array.isArray(status?.models) ? status.models : []).map((item) => item.id),
+        modelId: chosenModelId,
         /**
-         * 要下载多少：qwen 那条是 1.0 GB，whisper 按选中的模型算。
+         * 要下载多少：qwen 那条是 1.0 GB，whisper 按**选中的**模型算。
          * ★ 原来只查 `catalog`（whisper 的模型表），装了 Ollama 的环境会显示
          *   「约 181 MB」—— 而实际要下的是 1 GB，用户等到一半发现体积不对。
+         * ★ 也不能再按 `defaultModel` 算：选了 Cohere 却写 181 MB 就是报错数。
          */
-        sizeMb: status?.engineChoice === 'qwen'
-          ? (status?.ollama?.recommend?.sizeMb ?? 1024)
-          : (status?.catalog?.find((item) => item.id === status.defaultModel)?.sizeMb ?? 0),
+        /**
+         * 要下载多少（0.93.1）：`catalog` 现在**含 Qwen3-ASR 那一项**，所以直接按
+         * 选中项查即可，不再分「qwen 查 ollama.recommend / 其余查 catalog」两套。
+         * ★ 一套查法的意义不只是少几行：两套查法曾让「选了 Cohere 却显示 181 MB」
+         *   这种错数出现，而它恰好是用户等待时唯一的体积预期。
+         */
+        sizeMb: catalog.find((item) => item.id === chosenModelId)?.sizeMb ?? 0,
         engine: status?.engineChoice ?? '',
         reason: status?.reason ?? '',
       }));
@@ -2002,23 +2040,52 @@ export function ReaderPage({ api, SessionProvider, renderSlot }) {
     try {
       let status = await api.asrStatus();
       if (!alive()) return;
-      const sizeMb = status.engineChoice === 'qwen'
-        ? (status.ollama?.recommend?.sizeMb ?? 1024)
-        : (status.catalog?.find((item) => item.id === status.defaultModel)?.sizeMb ?? 0);
+      /**
+       * 这一轮用哪个模型（0.93.0）。
+       *
+       * ★ 先读 `asrModelRef` 而不是 `asr.modelId`：`transcribe` 是 `useCallback`，
+       *   依赖里带 `asr.modelId` 会让整个回调每换一次模型就重建（并牵动下面的轮询
+       *   闭包）。ref 拿到的永远是最新一次选择，也不会读到旧闭包。
+       * ★ 兜底顺序与探测那段一致：本地选择 → 设置里存的 → 宿主推的默认。
+       */
+      const modelId = asrModelRef.current || String(status.modelId ?? '') || status.defaultModel || '';
+      const catalog = Array.isArray(status.catalog) ? status.catalog : [];
+      const downloaded = (Array.isArray(status.models) ? status.models : []).map((item) => item.id);
+      /**
+       * 引擎跟着**选中的模型**走（0.93.1）：Qwen3-ASR 归 Ollama，Whisper 三档与
+       * Cohere 归 CrispASR。这一层以前由宿主的 `engineChoice` 单独决定，于是
+       * 「面板里选 Cohere、实际却在跑 Qwen」这种漂移在界面上看不出来。
+       * ★ 云端例外：它不在本机模型表里，而且要上传音频，仍由设置页的引擎决定。
+       */
+      const picked = catalog.find((item) => item.id === modelId);
+      const engine = status.engineChoice === 'cloud' ? 'cloud' : (picked?.engine === 'qwen' ? 'qwen' : 'whisper');
+      /**
+       * ★ 「环境就绪」不等于「这个模型在」：`ready` 只要求**任意一个**模型已下载。
+       *   选了 cohere-nano 而本机只有 small 时，不补这一步就会直接吃 409
+       *   「识别模型还没下载」—— 而用户刚点的就是「识别这一集」。
+       * ★ 判定用宿主给的 `picked.downloaded`，不是自己拿 id 去比对 `status.models`：
+       *   Qwen 不在这张表里，自己比对会永远为假，每次都要白跑一遍下载流程。
+       */
+      const needsModel = engine === 'whisper' && picked?.downloaded !== true;
+      const sizeMb = picked?.sizeMb ?? 0;
       setAsr((previous) => ({
         ...previous,
         status: 'preparing',
         progress: 0,
-        stage: status.engineChoice === 'qwen' ? 'model' : 'engine',
+        stage: engine === 'qwen' ? 'model' : 'engine',
         error: '',
         sizeMb,
-        engine: status.engineChoice ?? '',
+        modelName: picked?.name ?? '',
+        catalog: catalog.length > 0 ? catalog : previous.catalog,
+        downloaded,
+        modelId,
+        engine,
         reason: status.reason ?? '',
       }));
-      if (!status.ready) {
-        // ★ 引擎由宿主决定（qwen / whisper / cloud），客户端不猜：它对「这台机器
-        //   装了 Ollama 还是有 ffmpeg」一无所知，猜错就会去下 1 GB 的模型。
-        await api.prepareAsr(status.defaultModel || '', status.engineChoice);
+      if (!status.ready || needsModel) {
+        // ★ 第二个参数把引擎一并交出去：宿主不再独自判定（选了 Cohere 就必须
+        //   CrispASR，选了 Qwen 就必须 Ollama），否则界面与实跑会漂移。
+        await api.prepareAsr(modelId, engine);
         for (;;) {
           await wait(1200);
           if (!alive()) return;
@@ -2028,13 +2095,29 @@ export function ReaderPage({ api, SessionProvider, renderSlot }) {
             ...previous,
             status: 'preparing',
             progress: status.setup?.progress ?? 0,
+            /**
+             * ★ 条与百分比都用**段内**进度（0.93.2）：总进度里引擎只占 0–8%，
+             *   19 MB 下完条只走 0.3 px —— 用户看到的是「没动」。
+             */
+            stageProgress: status.setup?.stageProgress ?? 0,
+            gotBytes: status.setup?.gotBytes ?? 0,
+            totalBytes: status.setup?.totalBytes ?? 0,
             stage: status.setup?.stage ?? '',
           }));
           if (status.setup?.status === 'ready') break;
+          /**
+           * ★ 取消（0.93.2）：宿主那边被 abort 之后把 `status` 写成 `cancelled`。
+           *   不在这里收口的话，这个循环会一直转下去 —— 界面上状态被写成
+           *   `cancelled` 之后又被下一轮 `preparing` 盖回去，看起来「取消没反应」。
+           */
+          if (status.setup?.status === 'cancelled') {
+            setAsr((previous) => ({ ...previous, status: 'cancelled', progress: 0, stage: '', error: '' }));
+            return;
+          }
           if (status.setup?.status === 'error') throw new Error(status.setup.error || '下载没成功');
         }
       }
-      const job = await api.startTranscription(audioKey, status.defaultModel || '', status.engineChoice);
+      const job = await api.startTranscription(audioKey, modelId, engine);
       if (!alive()) return;
       setAsr((previous) => ({
         ...previous,
@@ -2076,7 +2159,56 @@ export function ReaderPage({ api, SessionProvider, renderSlot }) {
     }
   }, [api, audioKey, loadTranscript]);
 
+  /**
+   * 换识别模型（0.93.0）。
+   *
+   * ★ 立刻写设置，不等「识别这一集」：选择是一次显式意图；等按钮再存的话，用户
+   *   选完换了集就知道「我选的又变回默认了」，而设置里其实什么都没记住。
+   * ★ 写失败不提示：它只影响「下次打开时默认选哪个」，这一次识别读的是 ref，
+   *   不受影响 —— 弹一条红字只会打断他准备识别。
+   */
+  const chooseAsrModel = useCallback((next) => {
+    const id = String(next ?? '');
+    const picked = (asr.catalog ?? []).find((item) => item.id === id);
+    /**
+     * 选模型就是选引擎（0.93.1）：列表里 Qwen3-ASR 与 Whisper/Cohere 是并列的，
+     * 引擎只是它们在实现上的归属。不一起写的话，下次自动判定仍可能选回 Qwen，
+     * 而用户在面板里点的 Cohere 就此失效 —— 那正是「选了没生效」的成因。
+     */
+    const engine = picked?.engine === 'qwen' ? 'qwen' : 'whisper';
+    asrModelRef.current = id;
+    setAsr((previous) => ({
+      ...previous,
+      modelId: id,
+      engine,
+      sizeMb: picked?.sizeMb ?? previous.sizeMb,
+    }));
+    if (typeof api?.saveSettings === 'function') {
+      void api.saveSettings({ asrModelId: id, asrEngine: engine }).catch(() => {});
+    }
+  }, [api, asr.catalog]);
+
   /** 停掉识别。宿主侧停止失败也不用提示：那一轮的轮询会自己走到 `cancelled`。 */
+  /**
+   * 取消正在下载的引擎/模型（0.93.2）。
+   *
+   * ★ 先自己收口、再叫宿主停：`cancelAsrSetup` 是一次 Remote 往返，慢的时候要几百
+   *   毫秒。等它回来才改状态的话，用户点了「取消」会先看到进度条继续走 —— 然后
+   *   以为没生效、再点一次。
+   * ★ `asrTicket` 自增让**在跑的那一轮轮询**作废（它每轮都查 `alive()`），否则那一轮
+   *   回来后会把 `status` 又写回 `preparing`。
+   */
+  const cancelPrepare = useCallback(async () => {
+    asrTicket.current += 1;
+    setAsr((previous) => ({ ...previous, status: 'cancelled', progress: 0, stageProgress: 0, stage: '', error: '' }));
+    if (typeof api?.cancelAsrSetup !== 'function') return;
+    try {
+      await api.cancelAsrSetup();
+    } catch {
+      // 宿主那边可能已经下完或者已经结束；用户要的结果（别再下）已经达成。
+    }
+  }, [api]);
+
   const cancelTranscribe = useCallback(async () => {
     if (audioKey === '' || typeof api?.cancelTranscription !== 'function') return;
     try {
@@ -3407,7 +3539,9 @@ export function ReaderPage({ api, SessionProvider, renderSlot }) {
                         standalone
                         asr={asr}
                         onTranscribe={() => void transcribe()}
+                        onSelectModel={chooseAsrModel}
                         onCancelTranscribe={() => void cancelTranscribe()}
+                        onCancelPrepare={() => void cancelPrepare()}
                         onFetch={() => void loadTranscript({ refresh: true })}
                         focus={focus}
                       />

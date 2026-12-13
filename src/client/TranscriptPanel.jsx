@@ -77,6 +77,18 @@ export function TranscriptPanel({
    */
   asr = { status: 'idle' },
   onTranscribe, onCancelTranscribe,
+  /**
+   * 取消下载（0.93.2）。与 `onCancelTranscribe` 分开：这条停的是「下引擎/模型」，
+   * 那条停的是「这一集的识别」。下载阶段没有出口时，唯一出路是杀进程。
+   */
+  onCancelPrepare,
+  /**
+   * 换识别模型（0.93.0）：参数是 `ASR_MODELS` 里的 id。
+   *
+   * ★ 与 `onTranscribe` 分开：选择要在**识别之前**就生效并记住（宿主写设置），
+   *   而识别是一次长任务 —— 合成一个回调的话，「只是想换个模型」也会起一个任务。
+   */
+  onSelectModel,
   /** 独立收听页里用：不折叠、列表撑满整屏（`ReaderPage` 的收听视图）。 */
   standalone = false,
   /**
@@ -147,6 +159,42 @@ export function TranscriptPanel({
   const tickDone = tickCount > 0
     ? Math.min(tickCount, Math.round(((asr.done ?? 0) / asr.total) * tickCount))
     : 0;
+  /**
+   * 模型选择器（0.93.0；0.93.1 改成「一个下拉装下全部本机模型」）。
+   *
+   * ★ 0.93.0 只在「本机 Whisper 这一支」出现，后果是装了 Ollama 的机器
+   *   `engine === 'qwen'`，整个下拉被隐藏 —— 新加的 Cohere 在界面上不可达。
+   *   用户的原话是「本机 Whisper 是什么鬼，我添加的不是 Cohere 吗」：引擎/模型
+   *   两层划分对他没有意义，他要的是在一处选一个模型。
+   * ★ 只剩云端不显示：它要上传音频、要单独配 Key，和「本机模型」不是一个决定；
+   *   混进这张表会让人以为选它也不出本机。
+   * ★ 已下载与否以宿主给的 `item.downloaded` 为准（Qwen 那一项来自 Ollama 的模型
+   *   列表），`asr.downloaded`（CrispASR 的 models/ 目录）只作兜底。
+   */
+  const showModelPicker = asr.engine !== 'cloud'
+    && Array.isArray(asr.catalog) && asr.catalog.length > 0;
+  const downloadedIds = new Set(Array.isArray(asr.downloaded) ? asr.downloaded : []);
+  const selectedModel = showModelPicker ? asr.catalog.find((item) => item.id === asr.modelId) : undefined;
+  const isDownloaded = (item) => item?.downloaded === true || downloadedIds.has(item?.id);
+  /**
+   * 选中项还要下多少 MB；已就绪时是 0，用来决定要不要在说明里提体积。
+   * ★ 兜底 `asr.sizeMb`：没有 `catalog` 的旧调用方（测试夹具、极旧的宿主返回值）
+   *   只有一个总数，没有逐项 metadata —— 这一层不能因为拿不到 catalog 就闭嘴。
+   */
+  const needMb = isDownloaded(selectedModel) ? 0 : (selectedModel?.sizeMb ?? asr.sizeMb ?? 0);
+  /**
+   * 文案按**选中项**的引擎走，没有 catalog 时退回宿主的 `asr.engine`。
+   * ★ 退回这一层不能省：旧调用方（或宿主尚未返回 catalog）只有 `engine`，
+   *   只认 `selectedModel` 会把「用 Qwen3-ASR 识别」写成一句笼统的「本机识别」。
+   */
+  const selectedEngine = selectedModel?.engine ?? asr.engine ?? '';
+  /**
+   * 体积文案：≥1000 MB 换成 GB。
+   *
+   * ★ 不换的话 Qwen3-ASR 会写成「需下载 1024 MB」—— 同一个面板里另一句又写
+   *   「约 1.0 GB」，两个数字指同一件事却长得不一样，用户会以为选项变了。
+   */
+  const sizeLabel = (mb) => (mb >= 1000 ? `${(mb / 1024).toFixed(1)} GB` : `${mb} MB`);
 
   /**
    * 订阅播放时间。
@@ -460,19 +508,56 @@ export function TranscriptPanel({
             ★ 三种状态（准备中 / 识别中 / 可开始）只换说明与按钮，不换容器高度：
               否则点一下按钮，面板会跳一下。
           */}
-          {asr.status === 'preparing' && (
-            <>
-              <p className="npr-tr-hint" role="status">
-                {asr.stage === 'model'
-                  ? `正在下载识别模型（${Math.round((asr.progress ?? 0) * 100)}%）· 可以先去听，下完自动接着识别`
-                  : '正在下载识别引擎（约 18 MB）…'}
-              </p>
-              <div className="npr-tr-bar" role="progressbar" aria-valuenow={Math.round((asr.progress ?? 0) * 100)}
-                aria-valuemin={0} aria-valuemax={100}>
-                <span style={{ width: `${Math.min(100, Math.max(0, (asr.progress ?? 0) * 100))}%` }} />
-              </div>
-            </>
-          )}
+          {asr.status === 'preparing' && (() => {
+            /**
+             * 下载进度（0.93.2 重做）。
+             *
+             * ★ 原来的写法有两个真问题，用户看到的是「点了识别就在下，但没有进度、
+             *   也不能取消」：
+             *   ① 进度条画的是**总进度**，而引擎那一段被压进 0–8% —— 19 MB 下完，
+             *      4 px 的条只走了 0.3 px，视觉上等于没动；引擎阶段那句文案还写死
+             *      「约 18 MB…」，连百分比都没有。
+             *   ② 只有「识别中」有停止按钮，下载阶段没有任何出口 —— 慢网络下只能杀进程。
+             * ★ 现在画的是**当前这一段自己的**进度（`stageProgress`），并把真实字节数
+             *   摆出来：`7.4 / 18.5 MB（40%）`。「在动」这件事必须能被看见。
+             */
+            const stage = asr.stage === 'model' ? 'model' : 'engine';
+            const ratio = Math.min(1, Math.max(0, asr.stageProgress ?? asr.progress ?? 0));
+            const percent = Math.round(ratio * 100);
+            const mb = (bytes) => {
+              const n = Number(bytes ?? 0);
+              return n >= 1024 * 1024 * 1024 ? `${(n / 1024 / 1024 / 1024).toFixed(1)} GB` : `${(n / 1024 / 1024).toFixed(1)} MB`;
+            };
+            const got = Number(asr.gotBytes ?? 0);
+            const total = Number(asr.totalBytes ?? 0);
+            /**
+             * ★ 模型名去掉末尾的「（推荐）」再上这一行（0.93.2）：
+             *   `正在下载识别模型（Whisper small（推荐））· 41.0 MB / 181.0 MB（23%）`
+             *   在 340px 的侧栏里会顶到右边缘被裁掉（真机截图复核过）。括号里的
+             *   「推荐」是选模型时的信息，下载时没有用。
+             */
+            const shortName = String(asr.modelName ?? '').replace(/（[^）]*）\s*$/, '').trim();
+            const what = stage === 'model'
+              ? `识别模型${shortName ? ` ${shortName}` : ''}`
+              : '识别引擎';
+            // 服务端不给 content-length 时只报已下字节 —— 编一个 0% 比不报更糟。
+            const amount = total > 0
+              ? `${mb(got)} / ${mb(total)}（${percent}%）`
+              : got > 0
+                ? `已下载 ${mb(got)}`
+                : `${percent}%`;
+            return (
+              <>
+                <p className="npr-tr-hint" role="status">下载{what} · {amount}</p>
+                <div className="npr-tr-bar" role="progressbar" aria-valuenow={percent}
+                  aria-valuemin={0} aria-valuemax={100} aria-valuetext={`${what} ${percent}%`}>
+                  <span style={{ width: `${percent}%` }} />
+                </div>
+                {/* 下载阶段的出口：引擎 19 MB、模型最多 504 MB，慢网络上要很久。 */}
+                <button type="button" className="npr-btn" onClick={() => onCancelPrepare?.()}>取消下载</button>
+              </>
+            );
+          })()}
 
           {asr.status === 'running' && asr.total > 0 && (
             <>
@@ -517,6 +602,28 @@ export function TranscriptPanel({
 
           {asr.status !== 'preparing' && asr.status !== 'running' && (
             <>
+              {/**
+                ★ 模型选择器放在「说明」之前（0.93.0）：用户要先决定用哪个模型，
+                  再读「第一次要下载多少」—— 那句体积文案本身也跟着选中项变。
+                ★ 用原生 `<select>` 而不是自绘下拉：选项只有四项，自绘要处理焦点、
+                  键盘、点击外部收起，收益为零。`aria-label` 给它一个可读名字。
+              */}
+              {showModelPicker ? (
+                <label className="npr-tr-model">
+                  <span>识别模型</span>
+                  <select aria-label="本机识别模型" value={asr.modelId ?? ''}
+                    onChange={(event) => onSelectModel?.(event.target.value)}>
+                    {asr.catalog.map((item) => (
+                      <option key={item.id} value={item.id}>
+                        {item.name}{isDownloaded(item) ? '（已就绪）' : `（需下载 ${sizeLabel(item.sizeMb)}）`}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ) : null}
+              {/* 选中项的一句话点破「为什么选它」——「自带逐词时间戳」正是 Cohere 那一档
+                  的唯一理由，藏在选项文字里看不出来。 */}
+              {selectedModel?.note ? <p className="npr-tr-model-note">{selectedModel.note}</p> : null}
               {/*
                 ★ 三条路的说明必须不同（0.84.0）：「音频不出本机」这句话对云端识别
                   是**反的**。写成一句通用的话，用户会以为自己选的 Groq 也在本机跑。
@@ -524,9 +631,9 @@ export function TranscriptPanel({
               <p className="npr-tr-hint">
                 {asr.engine === 'cloud'
                   ? '订阅源里没有字幕。可以交给云端识别 —— 注意：这一集会「上传音频」到你选的服务商。'
-                  : asr.engine === 'qwen'
-                    ? `订阅源里没有字幕。可以用本机的 Qwen3-ASR 识别一遍 —— 音频不出本机，第一次要下载模型${asr.sizeMb ? `（约 ${(asr.sizeMb / 1024).toFixed(1)} GB）` : ''}。`
-                    : `订阅源里没有字幕。可以在这台电脑上识别一遍 —— 音频不出本机，第一次要下载识别模型${asr.sizeMb ? `（约 ${asr.sizeMb} MB）` : ''}，之后不用再下。`}
+                  : selectedEngine === 'qwen'
+                    ? `订阅源里没有字幕。可以用本机的 Qwen3-ASR 识别一遍 —— 音频不出本机${needMb > 0 ? `，第一次要下载模型（约 ${(needMb / 1024).toFixed(1)} GB）` : ''}。`
+                    : `订阅源里没有字幕。可以在这台电脑上识别一遍 —— 音频不出本机${needMb > 0 ? `，第一次要下载识别模型（约 ${needMb} MB）` : ''}，之后不用再下。`}
               </p>
               {/* 宿主已经把「缺哪一件」算好了（`asrStatus().reason`）：直接说出来，
                   比让用户点一次吃一次 409 强。 */}

@@ -1,5 +1,75 @@
 # Changelog
 
+## 0.93.2 — 2026-12-13（未发布）
+
+> 基线 commit `be1fabb`（v0.92.0）。三批改动同属这一版：模型与引擎（0.93.0）、
+> 选择器（0.93.1）、下载阶段的进度与取消（0.93.2）。
+
+### 本机识别多一个模型：Cohere Transcribe 2 Nano
+
+引擎 `ASR_ENGINE.version` 0.8.54 → **0.8.58**（`cohere_v2` 后端 0.8.57 才有；0.8.58 又给了 Metal 解码提速 20–30%、`--hotwords`、全静音不再编句子）。
+
+- `ASR_MODELS` 每项加 `family`：原三项 `whisper`，新增 `cohere-nano`（`family: 'cohere_v2'`，504 MB，`base` 指向 `cstr/cohere-transcribe-2.0-nano-GGUF`）。`DEFAULT_MODEL_ID` 不变（仍是 `small`）。
+- `ensureModel` 的地址改成 `modelUrl(model)`（`${model.base ?? ASR_MODEL_BASE}${model.file}`）。写死公共基址会让新模型 404。
+- `recognizeSlice` 收 `family` 与 `hotwords`：`whisper` 那条**一个参数都没改**；`cohere_v2` 走 `-osrt` + `--hotwords` + `--transcript-mode clean`，**不传 `--prompt`**，并用新增的 `parseSrt` 读结果。调用方（`service.js` 的 `runTranscription`）按模型记录把 `family`/`hotwords` 一起传下去。
+- 新增 `buildHotwords`：按标点、空格、汉字↔拉丁字母边界切词，逗号拼接、去重、封顶 24 个。
+
+### 为什么改参数、改读法（都是实测，不是口味）
+
+2026-12-13 在 M2 Pro 上跑硅谷101 E263（`crispasr` 0.8.58 + `cohere-transcribe-2-nano-q8_0.gguf`，16 kHz 单声道）：
+
+- `-ot`/`-d` 有效：`-ot 300000` 的首段 `offsets.from = 300000`，SRT 首条 `00:05:00,000`。
+- **`-sp` 对 `-oj` 无效、对 SRT 有效**：同一个 `-sp`，`-oj` 的 `transcription` 永远是 1 条（5 分钟），SRT 是 31 条（正好等于文本里的 31 个句号）。所以 cohere_v2 改读 SRT。
+- `-ojf` 的 `words` 有 10 ms 精度，但**不含标点**、**逐字缺字约 6%**（1574 vs 1670 字），不能当断句依据。
+- `--prompt` **被逐字节忽略**（带与不带 SHA 相同）；`--hotwords` 默认档对文本**零改变**，`--hotwords-boost 5` 会让「闭源」连吐 86 次并出乱码 ⇒ 只传热词、不设 boost。
+- 输出是简体（繁体专属字 0 个）；标点混排（半角逗号 / 全角句号）。
+- 速度 4.1–4.2 秒 / 5 分钟片（≈73× 实时），首次调用 11.4 秒（编译 Metal 管线），峰值内存 1.07 GB。
+- 不开 `--vad`：模型页明确说加了 VAD 错误率上升、长音频速度减半。
+
+### 界面：识别模型可以选了（0.93.0）
+
+- 字幕面板的空态加一个「识别模型」下拉（`TranscriptPanel`）：列本机可选的模型，按宿主回传的 `downloaded` 标「已就绪 / 需下载 N MB」，选中项下方一行说明它为什么值得选（Cohere 那行就是「自带逐词时间戳；中英夹杂时不如 2B」）。
+
+### 界面修正：一个下拉装下全部本机模型（0.93.0 内）
+
+> 0.93.0 初版把 Qwen3-ASR 留在「引擎」层、只让 CrispASR 的四个模型进下拉，并且
+> `showModelPicker` 排除了 `qwen`。后果是**装了 Ollama 的机器下拉整个不渲染**
+> （`engineChoice === 'qwen'`）—— 新增的 Cohere 在界面上完全不可达，而单测、类名门禁
+> 全绿。用户的原话是「本机 Whisper 是什么鬼，我添加的不是 Cohere 吗」：引擎/模型
+> 两层划分对他没有意义，他要的是在一处选一个模型。
+
+- `asrStatus().catalog` 改成**本机统一模型表**：`qwen`（Ollama，1024 MB）+ `ASR_MODELS` 四项，每项带 `engine` 与 `downloaded`（Qwen 的来自 Ollama 的模型列表，其余来自 `models/` 目录）。
+- `modelId` 改为返回「点识别实际会跑的那个」：设置里选过且仍在表里就是它，否则按自动判定落位（qwen → `qwen`，whisper → `defaultModel`），云端为空串。
+- 新增 `engineOfModel(modelId, fallback)`（`host/asr.js`）：`prepareAsr` 与 `startTranscription` 共用这一份映射，**选谁就跑谁**；空串仍走调用方的自动判定，所以装好 Ollama 的人不会被这次改动被动改走 Whisper。
+- 面板下拉不再排除 qwen；云端仍不显示（它要上传音频、要单独配 Key，和「本机模型」不是一个决定）。选项体积 ≥1000 MB 时显示 GB，与下方说明里的「约 1.0 GB」统一。
+- 设置页的「本机 Whisper」改名为「本机 CrispASR（Whisper / Cohere）」，「自动」的说明补一句「具体用哪个模型在字幕面板里选」。
+- 选择写进新设置项 `asrModelId`（`reading-settings.js`）：只校验「短字符串」不校验枚举，因为模型表在 `host/asr.js`（依赖 node 的 fs/path），两侧共用的设置文件引不进来；抄一份 id 白名单会在「加模型忘了同步」时静默拒掉新模型。认不出的 id 由界面回退到默认，不会卡住。它同时登记进 `settings-patch.js` 的 `LIVE_WRITTEN_SETTINGS`：写者是字幕面板，设置页从没渲染过它，不排除就会被「保存设置」用旧快照盖回去。
+- `asrStatus()` 多回一个 `modelId`（人上次选的，哪怕还没下载也原样给），`prepareAsr` / `startTranscription` 按「调用方点名 → 设置 → `small`」三级回退。
+- **顺手修掉一个真实缺陷**：`ready` 只要求**任意**一个模型已下载。选了未下载的 cohere-nano 时，旧逻辑会跳过准备阶段，直接吃 409「识别模型不在」—— 而用户点的正是「识别这一集」。现在客户端先判「选中的那个在不在」，不在就补一次准备；409 文案也改成点名模型与体积。
+- 体积文案跟着选中项走（原来按 `defaultModel` 算：选了 504 MB 的 Cohere，界面还写「约 181 MB」）。
+
+### 下载阶段：看得见的进度 + 能取消（0.93.2）
+
+> 现场反馈：「点击识别直接进入下载识别引擎，不显示下载进度，也不能取消下载」。
+> 两个都不是文案问题：旧代码画的是**总进度**，19 MB 的引擎被压进 0–8% 里 ——
+> 4 px 的条走 0.3 px，视觉上等于没动，文案还写死「约 18 MB…」连百分比都没有；
+> 而 `preparing` 阶段**不渲染任何按钮**，慢网络下唯一出路是杀进程。
+
+- `asrSetup` 新增 `stageProgress` / `gotBytes` / `totalBytes`：总进度仍留作判断，但界面画**当前这一段自己**的进度，并把真实字节摊出来（`7.4 / 18.5 MB（40%）`）。服务端不给 `content-length` 时只报「已下载 X MB」，不编一个假百分比。
+- `prepareAsr` 这次真的把 `signal` 传下去（`ensureEngine` / `ensureModel` / `pullOllamaModel` 本来就收 `signal`，之前没人给）；新增 `cancelAsrSetup()`，只中止下载、**不删** `.part`，取消后重试接着下。
+- `ensureEngine` 的镜像循环现在会**穿透中止**：原来它把所有错误都吞掉换下一个源重来 —— 取消等于悄悄从下一个源重下 19 MB，界面还停在准备中。
+- 取消与失败分开：中止时 `fetch` 抛 `AbortError`，旧路径会显示「识别没完成：This operation was aborted」；现在落成 `cancelled`，空态回到「再试一次」。
+- 面板 `preparing` 阶段多一个「取消下载」按钮（`npr-btn`），客户端先自己收口再叫宿主停（一次 Remote 往返要几百毫秒，等回来才改状态会看到进度条继续走）。
+
+### 判据
+
+- `npm run verify`：10 项门禁全过；`npm test` 4420/4420 通过（新增 20 条：`parseSrt` 4、`buildHotwords` 3、模型表 2、cohere 参数 2、选择器渲染 3、`asrModelId` 校验 2、下载阶段渲染 3、`cancelAsrSetup` 2 与契约快照 1）。
+- 端到端：`recognizeSlice(family: 'cohere_v2')` 跑真实引擎 + 模型，5 分钟片出 31 段，首段 300 s、单调不倒退、最长 187 字。
+
+### 未做
+
+- 未合并到 `main`、未发布 npm、未改 `DEFAULT_MODEL_ID`、未加 VAD、未加繁转简。
+
 ## 0.92.0 — 2026-11-26
 
 > 基线 commit `3d9d396`（v0.91.0）。本版为**发布元数据版**：不改功能代码，不改周报状态（维持撤下）。

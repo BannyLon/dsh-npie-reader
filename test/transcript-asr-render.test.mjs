@@ -92,6 +92,7 @@ async function renderEmpty(asr, options = {}) {
     asr: { status: 'idle', ...asr },
     onTranscribe: () => {},
     onCancelTranscribe: () => {},
+    onCancelPrepare: () => {},
     onFetch: () => {},
     onTranslate: () => {},
     onCycleLang: () => {},
@@ -154,7 +155,7 @@ describe('没字幕时的识别入口（0.84.0 起三档引擎）', () => {
     const html = await renderEmpty({ status: 'preparing', stage: 'model', progress: 0.42 });
     assert.match(html, /role="progressbar"/);
     assert.match(html, /42%/);
-    assert.match(html, /正在下载识别模型/);
+    assert.match(html, /下载识别模型/);
     assert.doesNotMatch(html, />识别这一集</);
   });
 
@@ -213,5 +214,120 @@ describe('没字幕时的识别入口（0.84.0 起三档引擎）', () => {
     const html = await renderEmpty({ status: 'cancelled' });
     assert.match(html, /再试一次/);
     assert.doesNotMatch(html, /识别中/);
+  });
+});
+
+/**
+ * 识别模型选择器（0.93.0；0.93.1 改成「一个下拉装下全部本机模型」）。
+ *
+ * ★ 为什么要在渲染层钉：这个下拉的几种失败在界面上**长得一样** —— 看不到它。
+ *   0.93.0 正是栽在这里：`showModelPicker` 排除了 `qwen`，而装了 Ollama 的机器
+ *   `engine === 'qwen'`，于是新增的 Cohere 在界面上完全不可达，而单测、类名门禁
+ *   全绿。判据必须落到「有没有 select、选项文字是什么」。
+ * ★ 反向对照四条：qwen 必须在表里且看得到（本轮回归）、云端不出现、全部就绪时
+ *   不许写「需下载」、体积必须跟着选中项变（写死 181 MB 就是把 504 MB 说成 181 MB）。
+ */
+describe('识别模型选择器（0.93.0 / 0.93.1）', () => {
+  const CATALOG = [
+    { id: 'qwen', engine: 'qwen', name: 'Qwen3-ASR 0.6B', sizeMb: 1024, note: '走 Ollama；不返回时间戳，句级时间按字数摊', downloaded: false },
+    { id: 'small', engine: 'whisper', name: 'Whisper small（推荐）', sizeMb: 181, note: '中英文都够用，一小时音频约 2–3 分钟', downloaded: true },
+    { id: 'cohere-nano', engine: 'whisper', name: 'Cohere Transcribe 2 Nano', sizeMb: 504, note: '自带逐词时间戳；中英夹杂时不如 2B', downloaded: false },
+  ];
+
+  it('★ 装了 Ollama（engine 是 qwen）也照样看得到下拉，Qwen 就在表里', async () => {
+    const html = await renderEmpty({
+      status: 'idle', missing: [], engine: 'qwen', sizeMb: 1024, catalog: CATALOG, downloaded: [], modelId: 'qwen',
+    });
+    assert.match(html, /<select[^>]*aria-label="本机识别模型"/);
+    assert.match(html, /Qwen3-ASR 0.6B/);
+    assert.match(html, /Whisper small（推荐）（已就绪）/);
+    assert.match(html, /Cohere Transcribe 2 Nano（需下载 504 MB）/);
+    assert.match(html, /<option[^>]*value="qwen"[^>]*selected/);
+    // 1024 MB 与「约 1.0 GB」是同一件事，同一个面板里不许写成两个数。
+    assert.match(html, /需下载 1\.0 GB/);
+  });
+
+  it('选 Cohere：说明与体积都跟着选中项走', async () => {
+    const html = await renderEmpty({
+      status: 'idle', missing: [], catalog: CATALOG, downloaded: ['small'], modelId: 'cohere-nano', sizeMb: 504,
+    });
+    assert.match(html, /<option[^>]*value="cohere-nano"[^>]*selected/);
+    // 说明是「为什么选 Cohere」的唯一一句解释。
+    assert.match(html, /自带逐词时间戳/);
+    // ★ 反向：选了 504 MB 的模型，下面的体积就不能还写 181 MB。
+    assert.match(html, /约 504 MB/);
+    assert.doesNotMatch(html, /约 181 MB/);
+  });
+
+  it('★ 云端识别时不出现这个下拉（它要上传音频，不是一个「本机模型」）', async () => {
+    const html = await renderEmpty({
+      status: 'idle', missing: [], engine: 'cloud', sizeMb: 0, catalog: CATALOG, downloaded: ['small'], modelId: 'small',
+    });
+    assert.doesNotMatch(html, /<select/);
+    assert.match(html, /上传音频/);
+    assert.match(html, />云端识别<\/button>/);
+  });
+
+  it('★ 全部都就绪时，一个「需下载」都不许出现', async () => {
+    const catalog = CATALOG.map((item) => ({ ...item, downloaded: true }));
+    const html = await renderEmpty({
+      status: 'idle', missing: [], catalog, downloaded: ['small', 'cohere-nano'], modelId: 'small', sizeMb: 181,
+    });
+    assert.match(html, /Whisper small（推荐）（已就绪）/);
+    assert.match(html, /Cohere Transcribe 2 Nano（已就绪）/);
+    assert.match(html, /Qwen3-ASR 0.6B[^<]*（已就绪）/);
+    assert.doesNotMatch(html, /需下载/);
+  });
+});
+
+/**
+ * 下载阶段的进度与出口（0.93.2）。
+ *
+ * ★ 为什么这几条要单独钉：用户看到的原话是「点击识别直接进入下载识别引擎，
+ *   不显示下载进度，也不能取消下载」。两个都不是文案问题 ——
+ *   ① 旧代码画的是**总进度**，引擎被压进 0–8%，19 MB 下完 4 px 的条只走 0.3 px；
+ *   ② 旧代码在 preparing 阶段不渲染任何按钮，慢网络下只能杀进程。
+ *   界面在两种写法下都「有进度条、有文字」，所以只断言「存在进度条」永远绿。
+ * ★ 反向对照：把 `stageProgress` 换成 `progress`，第一条的 40% 会变成 3%，
+ *   断言必红 —— 这正是「看不见在动」的量化形式。
+ */
+describe('下载阶段的进度与取消（0.93.2）', () => {
+  it('引擎阶段：报段内百分比与真实字节，并给「取消下载」', async () => {
+    const html = await renderEmpty({
+      status: 'preparing', stage: 'engine', progress: 0.032, stageProgress: 0.4,
+      gotBytes: 7_760_691, totalBytes: 19_351_862, sizeMb: 181,
+    });
+    assert.match(html, /下载识别引擎/);
+    // 段内 40%，不是总进度 3%。
+    assert.match(html, /（40%）/);
+    assert.doesNotMatch(html, /（3%）/);
+    // 真实字节：7.4 / 18.5 MB（19_351_862 B）。
+    assert.match(html, /7\.4 MB \/ 18\.5 MB/);
+    assert.match(html, /aria-valuenow="40"/);
+    // ★ 旧的写死文案必须消失：它既没有百分比，也把 19.4 MB 说成 18 MB。
+    assert.doesNotMatch(html, /约 18 MB/);
+    assert.match(html, />取消下载<\/button>/);
+    // 下载阶段不许出现「识别这一集」：点了也只会再排一次队。
+    assert.doesNotMatch(html, />识别这一集<\/button>/);
+  });
+
+  it('模型阶段：点名模型，字节与百分比都跟着走', async () => {
+    const html = await renderEmpty({
+      status: 'preparing', stage: 'model', progress: 0.08 + 0.92 * 0.23, stageProgress: 0.23,
+      gotBytes: 41 * 1024 * 1024, totalBytes: 181 * 1024 * 1024, sizeMb: 181, modelName: 'Whisper small（推荐）',
+    });
+    assert.match(html, /下载识别模型 Whisper small/);
+    assert.match(html, /41\.0 MB \/ 181\.0 MB/);
+    assert.match(html, /（23%）/);
+  });
+
+  it('★ 服务端不给 content-length 时只报已下载，不编一个百分比占位', async () => {
+    const html = await renderEmpty({
+      status: 'preparing', stage: 'engine', progress: 0, stageProgress: 0, gotBytes: 3 * 1024 * 1024, totalBytes: 0,
+    });
+    assert.match(html, /已下载 3\.0 MB/);
+    assert.doesNotMatch(html, /\/ 0\.0 MB/);
+    // 出口仍要在：没法报进度不代表没法取消。
+    assert.match(html, />取消下载<\/button>/);
   });
 });

@@ -25,10 +25,12 @@ import {
   AsrError,
   DEFAULT_MODEL_ID,
   SLICE_MS,
+  buildHotwords,
   buildPrompt,
   cleanCues,
   ensureEngine,
   ensureModel,
+  engineOfModel,
   modelPathOf,
   probeAsr,
   recognizeSlice,
@@ -441,7 +443,19 @@ export class RssService {
      * ★ 状态存在内存里，不落盘：进程重启后「正在识别」这件事本来就不成立了 ——
      *   落盘反而会让界面在重开时看到一个永远不动的 43%。
      */
-    this.asrSetup = { status: 'idle', stage: '', progress: 0, error: '', modelId: '' };
+    /**
+     * `progress` 是**两段合起来**的总进度（引擎占 0–8%、模型占 8–100%），用来判断
+     * 「还要不要等」。`stageProgress` 是**当前这一段自己的**进度（0→1）。
+     *
+     * ★ 为什么两个都要（0.93.2）：只报总进度时，19 MB 的引擎阶段整段落在 0–8% 里 ——
+     *   4 px 的进度条上只有 0.3 px，界面上看起来完全没动，用户以为卡死。面板用
+     *   `stageProgress` 画条与百分比，才看得见引擎那一段在走。
+     */
+    this.asrSetup = {
+      status: 'idle', stage: '', progress: 0, stageProgress: 0, gotBytes: 0, totalBytes: 0, error: '', modelId: '',
+    };
+    /** 正在跑的那次准备（下载引擎/模型）的中止器；`cancelAsrSetup` 靠它真停。 */
+    this.asrSetupAbort = null;
     this.asrJobs = new Map();
     /**
      * 重排电子书的解析缓存（EPUB / MOBI / AZW3 / TXT）。
@@ -2415,6 +2429,20 @@ export class RssService {
     // 2.5 秒超时：Ollama 没起来时立即回（本机连接被拒是毫秒级），别让面板等 3 秒。
     const ollama = await probeOllama({ baseUrl: this.ollamaBase(), model: OLLAMA_ASR_MODEL.name, timeoutMs: 2_500 });
     const resolution = this.resolveAsrEngine({ probe, ollama, cloud });
+    /**
+     * 下拉该停在谁身上（0.93.1）：
+     *   ① 用户选过、且这一项现在还在表里 → 就是他选的（哪怕还没下载）。
+     *   ② 否则按自动判定的引擎落位：qwen → Qwen3-ASR，whisper → 宿主推的默认模型。
+     *   ③ 云端 → 空串（它不在本机模型表里，界面据此隐藏下拉）。
+     * ★ ①里的 `some` 检查不能省：上一版删掉的模型 id 留在设置里时，把它塞进
+     *   `<select value>` 会让原生下拉**静默显示第一项**—— 界面在说谎。
+     */
+    const savedModelId = String(this.store.data.settings.asrModelId ?? '');
+    const effectiveModelId = savedModelId !== '' && ASR_MODELS.some((item) => item.id === savedModelId)
+      ? savedModelId
+      : savedModelId === 'qwen'
+        ? 'qwen'
+        : (resolution.engine === 'qwen' ? 'qwen' : (resolution.engine === 'whisper' ? probe.defaultModel : ''));
     return {
       ffmpeg: probe.ffmpeg,
       engine: probe.engine,
@@ -2423,7 +2451,50 @@ export class RssService {
         id: model.id, name: model.name, sizeMb: model.sizeMb, origin: model.origin, note: model.note,
       })),
       defaultModel: probe.defaultModel,
-      catalog: ASR_MODELS.map(({ id, name, sizeMb, note }) => ({ id, name, sizeMb, note })),
+      /**
+       * 当前**实际会用**的那个模型（0.93.1）。
+       *
+       * ★ 这里返回的不再是「设置里存了什么」，而是「点识别会跑什么」：设置里没存过时，
+       *   引擎自动判定选了谁就返回谁。界面拿它当 `<select>` 的 value，不然会出现
+       *   「下拉显示 Whisper small、实际却在跑 Qwen3-ASR」—— 值和事实不一致比没有值更糟。
+       * ★ 云端不在这张本机表里（它要上传音频、有单独的 Key），返回空串，界面据此
+       *   显示云端提示而不是本机下拉。
+       */
+      modelId: effectiveModelId,
+      /**
+       * 本机识别模型表（0.93.1）：**一个下拉装下全部**。
+       *
+       * ★ 0.93.0 把 Qwen3-ASR 留在「引擎」这一层、只让 CrispASR 的四个模型进表，
+       *   后果是装了 Ollama 的机器 `engineChoice === 'qwen'`，整个下拉被隐藏 ——
+       *   新增的 Cohere 在界面上不可达。用户反馈的原话是「我添加的不是 Cohere 吗，
+       *   本机 Whisper 是什么鬼」：引擎/模型两层对他没有意义，他要的是选一个模型。
+       * ★ `engine` 是给调用方回传用的（面板据此决定 prepareAsr/startTranscription
+       *   的第二个参数），`downloaded` 由宿主按真实目录算：Qwen 的去留归 Ollama，
+       *   CrispASR 的归 models/ 目录 —— 让界面自己比对 id 集合就会把 Qwen 误标成「需下载」。
+       */
+      catalog: [
+        {
+          id: 'qwen',
+          engine: 'qwen',
+          /**
+           * ★ 名字里不再带「（本机，约 1.0 GB）」（0.93.1）：下拉会把状态后缀
+           *   「（已就绪）」接在后面，两者一叠就超出原生 select 的可见宽度，
+           *   右端被下拉箭头压住（真机截图复核过）。体积交给后缀表达。
+           */
+          name: 'Qwen3-ASR 0.6B',
+          sizeMb: OLLAMA_ASR_MODEL.sizeMb,
+          note: '走 Ollama；不返回时间戳，句级时间按字数摊',
+          downloaded: ollama.hasModel === true,
+        },
+        ...ASR_MODELS.map(({ id, name, sizeMb, note }) => ({
+          id,
+          engine: 'whisper',
+          name,
+          sizeMb,
+          note,
+          downloaded: probe.models.some((item) => item.id === id),
+        })),
+      ],
       setup: this.asrSetup,
       ollama: {
         running: ollama.running === true,
@@ -2469,9 +2540,22 @@ export class RssService {
    */
   async prepareAsr(request) {
     await this.ready;
-    const modelId = String(request?.modelId ?? '') || DEFAULT_MODEL_ID;
+    // ★ 三级回退：调用方点名 → 用户上次选的那个 → 代码里的默认。少一级都会让
+    //   「面板里选了 Cohere，但这次调用没带 id」悄悄去下 181 MB 的 small。
+    const explicitModelId = String(request?.modelId ?? '')
+      || String(this.store.data.settings.asrModelId ?? '');
+    const modelId = explicitModelId || DEFAULT_MODEL_ID;
     const status = await this.asrStatus();
-    const engine = String(request?.engine ?? '') || status.engineChoice;
+    /**
+     * 引擎由**模型**决定（0.93.1），映射只有一份（`engineOfModel`）。
+     *
+     * ★ 面板现在是「一个下拉装全部模型」：选了 Qwen3-ASR 就必须走 Ollama，选了
+     *   Whisper/Cohere 就必须走 CrispASR。这里若还让 `request.engine` 或自动判定
+     *   说了算，界面上选的和实际跑的就可能不是同一个 —— 用户会以为新模型没生效。
+     * ★ 没选过的人（空串）保持原行为：自动判定优先 qwen，装好 Ollama 的人不该
+     *   因为这次改动被动改走 Whisper、还要多下一次 19.4 MB 引擎。
+     */
+    const engine = engineOfModel(explicitModelId, String(request?.engine ?? '') || status.engineChoice);
     if (this.asrSetup.status === 'downloading') return { ...this.asrSetup };
 
     if (engine === 'cloud') {
@@ -2482,6 +2566,18 @@ export class RssService {
       return { ...this.asrSetup };
     }
 
+    /**
+     * 这一次准备的中止器（0.93.2）。
+     *
+     * ★ 取消必须能**真停**：`fetchToFile` 与 `pullOllamaModel` 都吃 `signal`，
+     *   不给它们一个可中止的 signal，「取消」就只是把界面改回空态，后台照样下完
+     *   19 MB + 504 MB —— 用户会以为取消没用，而他也确实没法停。
+     * ★ 半截文件留着（`.part`）：下一次接着下，不从 0 开始。
+     */
+    const controller = new AbortController();
+    this.asrSetupAbort = controller;
+    const signal = controller.signal;
+
     if (engine === 'qwen') {
       if (!status.ollama.running) {
         throw new AsrError(`Ollama 没在运行：${status.ollama.error || '请先打开 Ollama 应用'}`, 409, 'ASR_OLLAMA_DOWN');
@@ -2490,7 +2586,9 @@ export class RssService {
         this.asrSetup = { status: 'ready', stage: '', progress: 1, error: '', modelId: OLLAMA_ASR_MODEL.name, engine };
         return { ...this.asrSetup };
       }
-      const state = { status: 'downloading', stage: 'model', progress: 0, error: '', modelId: OLLAMA_ASR_MODEL.name, engine };
+      const state = {
+        status: 'downloading', stage: 'model', progress: 0, stageProgress: 0, gotBytes: 0, totalBytes: 0, error: '', modelId: OLLAMA_ASR_MODEL.name, engine,
+      };
       this.asrSetup = state;
       void (async () => {
         let lastError = null;
@@ -2498,18 +2596,35 @@ export class RssService {
           try {
             state.modelId = name;
             state.progress = 0;
+            state.stageProgress = 0;
             await pullOllamaModel({
               baseUrl: this.ollamaBase(),
               model: name,
-              onProgress: (ratio) => { state.progress = Math.min(1, ratio); },
+              signal,
+              onProgress: (ratio) => {
+                state.progress = Math.min(1, ratio);
+                state.stageProgress = Math.min(1, ratio);
+              },
             });
             lastError = null;
             break;
           } catch (error) {
+            // 取消不是「换下一个名字」：它是用户的决定，必须直接结束。
+            if (signal.aborted) {
+              state.status = 'cancelled';
+              state.stage = '';
+              state.stageProgress = 0;
+              return;
+            }
             // 官方短名在 registry 里不存在时，`/api/pull` 会立刻回 error —— 换下一个名字。
             lastError = error;
             this.ctx.logger.info(`[识别] 拉取 ${name} 失败：${error?.message ?? String(error)}`);
           }
+        }
+        if (signal.aborted) {
+          state.status = 'cancelled';
+          state.stage = '';
+          return;
         }
         if (lastError !== null) {
           state.status = 'error';
@@ -2519,38 +2634,93 @@ export class RssService {
         state.status = 'ready';
         state.stage = '';
         state.progress = 1;
+        state.stageProgress = 1;
       })();
       return { ...state };
     }
 
     const dataDir = pluginDataDir();
     const log = message => this.ctx.logger.info(message);
-    const state = { status: 'downloading', stage: 'engine', progress: 0, error: '', modelId, engine: 'whisper' };
+    const state = {
+      status: 'downloading', stage: 'engine', progress: 0, stageProgress: 0, gotBytes: 0, totalBytes: 0, error: '', modelId, engine: 'whisper',
+    };
     this.asrSetup = state;
     void (async () => {
       try {
         await ensureEngine({
           dataDir,
           log,
-          onProgress: (ratio) => { state.progress = Math.min(0.08, ratio * 0.08); },
+          signal,
+          onProgress: (ratio, got, total) => {
+            state.progress = Math.min(0.08, ratio * 0.08);
+            state.stageProgress = Math.min(1, ratio);
+            state.gotBytes = got ?? 0;
+            state.totalBytes = total ?? 0;
+          },
         });
+        // 换段：字节数归零，否则界面会把「引擎下完 19 MB」当成模型的进度显示。
         state.stage = 'model';
+        state.stageProgress = 0;
+        state.gotBytes = 0;
+        state.totalBytes = 0;
         await ensureModel({
           dataDir,
           modelId,
           log,
-          onProgress: (ratio) => { state.progress = 0.08 + ratio * 0.92; },
+          signal,
+          onProgress: (ratio, got, total) => {
+            state.progress = 0.08 + ratio * 0.92;
+            state.stageProgress = Math.min(1, ratio);
+            state.gotBytes = got ?? 0;
+            state.totalBytes = total ?? 0;
+          },
         });
         state.status = 'ready';
         state.stage = '';
         state.progress = 1;
+        state.stageProgress = 1;
       } catch (error) {
+        /**
+         * 取消与失败必须分开（0.93.2）：中止时 `fetch` 抛的是 `AbortError`，
+         * 落进「error」分支会让界面显示「识别没完成：This operation was aborted」——
+         * 用户点了取消，却看到一条像出错的英文报错。
+         */
+        if (signal.aborted) {
+          state.status = 'cancelled';
+          state.stage = '';
+          state.stageProgress = 0;
+          state.error = '';
+          log('[识别] 准备已取消');
+          return;
+        }
         state.status = 'error';
         state.error = error?.message ?? String(error);
         log(`[识别] 准备失败：${state.error}`);
       }
     })();
     return { ...state };
+  }
+
+  /**
+   * 取消「准备环境」（下载引擎 / 模型）。
+   *
+   * ★ 为什么必须有（0.93.2）：引擎 19 MB、模型 181–504 MB，慢网络上要几分钟到
+   *   一小时（GitHub 直连在国内经常只有几 KB/s）。没有取消入口时，用户唯一的
+   *   出路是杀进程 —— 而这会把已经下了一半的 `.part` 一起留在半路。
+   * ★ 只中止下载，**不删** `.part`：取消后重新点识别应该接着下，不是从 0 开始。
+   * ★ 返回当前快照：界面要立刻有东西可画，不用等下一轮轮询。
+   */
+  async cancelAsrSetup() {
+    await this.ready;
+    this.asrSetupAbort?.abort();
+    this.asrSetupAbort = null;
+    // 已经 ready 的不要被打回 idle：取消的是「正在下的那一轮」，不是「已经装好的环境」。
+    if (this.asrSetup.status === 'downloading') {
+      this.asrSetup = {
+        ...this.asrSetup, status: 'cancelled', stage: '', stageProgress: 0, progress: 0, error: '',
+      };
+    }
+    return { ...this.asrSetup };
   }
 
   /** 任务快照（给 Remote 用）。`preview` 是最近几段，让「在跑」有可读的证据。 */
@@ -2592,7 +2762,13 @@ export class RssService {
      *   而那 181 MB 其实他根本不需要下。
      */
     const status = await this.asrStatus();
-    const engine = String(wanted ?? '') || status.engineChoice;
+    /**
+     * 与 `prepareAsr` 同一条判据（0.93.1）：面板里选了谁，就跑谁。
+     * ★ 只对「显式选过」的生效：空串走调用方 / 自动判定的引擎，否则装好 Ollama
+     *   的人会在这次升级后悄悄改走 CrispASR、还要多下一次引擎。
+     */
+    const explicitModelId = String(modelId ?? '') || String(this.store.data.settings.asrModelId ?? '');
+    const engine = engineOfModel(explicitModelId, String(wanted ?? '') || status.engineChoice);
     if (!status.ready && engine === status.engineChoice) {
       throw new AsrError(`${status.reason}，先点「识别这一集」准备环境`, 409, 'ASR_NOT_READY');
     }
@@ -2658,11 +2834,25 @@ export class RssService {
       if (probe.models.length === 0) missing.push('识别模型');
       throw new AsrError(`本机还缺${missing.join('、')}，先点「识别这一集」`, 409, 'ASR_NOT_READY');
     }
-    const model = modelPathOf(probe, modelId);
-    if (model === '') throw new AsrError('识别模型不在，先点「识别这一集」准备环境', 409, 'ASR_NOT_READY');
-    job.model = ASR_MODELS.find((item) => model.endsWith(item.file))?.id ?? '';
+    // 与 `prepareAsr` 同一条回退链：点名 → 用户上次选的 → `modelPathOf` 自己的默认。
+    const wantedModelId = String(modelId ?? '') || String(this.store.data.settings.asrModelId ?? '');
+    const model = modelPathOf(probe, wantedModelId);
+    if (model === '') {
+      /**
+       * ★ 文案要**点名是哪个模型、多大**（0.93.0）：模型从此不止一个，只写
+       *   「识别模型不在」的话，用户会以为「我明明下过 small」—— 而他刚在面板里
+       *   选的可能是 504 MB 的 cohere-nano，那一个确实还没下。
+       */
+      const chosen = ASR_MODELS.find((item) => item.id === (wantedModelId || DEFAULT_MODEL_ID));
+      const label = chosen ? `${chosen.name}（${chosen.sizeMb} MB）` : '识别模型';
+      throw new AsrError(`${label}还没下载，先点「识别这一集」准备环境`, 409, 'ASR_NOT_READY');
+    }
+    // ★ 从路径反查整条模型记录：`family` 决定识别参数（whisper 传 prompt，cohere_v2
+    //   传 hotwords 并改读 SRT），只传路径的话调用方无从判断是哪一族。
+    const modelEntry = ASR_MODELS.find((item) => model.endsWith(item.file)) ?? null;
+    job.model = modelEntry?.id ?? '';
     this.asrJobs.set(trimmed, job);
-    void this.runTranscription({ job, entry, audioUrl, model, engine: probe.engine.path, ffmpeg: probe.ffmpeg.path });
+    void this.runTranscription({ job, entry, audioUrl, model, modelEntry, engine: probe.engine.path, ffmpeg: probe.ffmpeg.path });
     return this.asrJobView(job);
   }
 
@@ -2674,7 +2864,7 @@ export class RssService {
    * ★ 每片都更新 `done/preview`：一片 5 分钟音频要跑十几秒，不做这件事的话，
    *   界面在那十几秒里没有任何变化。
    */
-  async runTranscription({ job, entry, audioUrl, model, engine, ffmpeg }) {
+  async runTranscription({ job, entry, audioUrl, model, modelEntry = null, engine, ffmpeg }) {
     const log = message => this.ctx.logger.info(message);
     const dirs = joinPath(pluginDataDir(), 'asr', 'tmp');
     const wav = joinPath(dirs, `${createHash('sha256').update(job.key).digest('hex').slice(0, 16)}.wav`);
@@ -2699,7 +2889,16 @@ export class RssService {
       //   写成 `showName` 不会报错 —— 取到 undefined，`buildPrompt` 少一段，
       //   提示词静默变短，专名纠正随之失效。
       const prompt = buildPrompt({ title: entry.title ?? '', show: entry.channelName ?? '', language: script });
-      log(`[识别] ${job.key} 开始：${Math.round(seconds / 60)} 分钟音频，${job.total} 片，脚本 ${script}`);
+      /**
+       * `cohere_v2` 不吃自由提示词（实测带与不带 `--prompt`，输出逐字节相同），
+       * 专名只能走 `--hotwords`。所以两族各拿一份：whisper 用提示词，cohere 用热词表。
+       * ★ 热词表按 0.8.58 实测的写法拼（逗号分隔），不设 boost —— 见 `asr.js`。
+       */
+      const family = modelEntry?.family ?? 'whisper';
+      const hotwords = family === 'cohere_v2'
+        ? buildHotwords({ title: entry.title ?? '', show: entry.channelName ?? '' })
+        : '';
+      log(`[识别] ${job.key} 开始：${Math.round(seconds / 60)} 分钟音频，${job.total} 片，脚本 ${script}，${family}`);
 
       const cues = [];
       for (let index = 0; index < job.total; index += 1) {
@@ -2710,11 +2909,13 @@ export class RssService {
         const part = await recognizeSlice({
           bin: engine,
           model,
+          family,
           wav,
           startMs,
           durationMs,
           language: 'auto',
           prompt,
+          hotwords,
           outDir: joinPath(dirs, 'slices'),
         });
         cues.push(...part);
@@ -5352,7 +5553,7 @@ export class RssService {
   const names = [
     'listChannels', 'listEntries', 'searchArticles', 'searchAll', 'getArticle', 'entryMeta', 'getVersionContent',
     'getTranscript', 'getTranscriptTranslation', 'translateTranscriptBatch',
-    'asrStatus', 'prepareAsr', 'startTranscription', 'transcriptionStatus', 'cancelTranscription',
+    'asrStatus', 'prepareAsr', 'cancelAsrSetup', 'startTranscription', 'transcriptionStatus', 'cancelTranscription',
     // 0.84.0：AI 导读 + 平台链接解析（`saveAsrConfig` 在下面设置那一组）。
     'episodeDigest', 'resolveSubscription',
     'generateVersion', 'fetchFullText', 'refresh', 'listSubscriptions', 'addSubscription',

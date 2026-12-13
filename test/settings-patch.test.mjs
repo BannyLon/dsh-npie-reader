@@ -56,6 +56,9 @@ describe('pageOwnedPatch：不把别人在写的字段提交回去', () => {
     // 读法（0.65.0）由**阅读器**那颗按钮写，设置页从没渲染过它 ——
     // 提交回去等于把用户刚在读的书里选的那一档盖掉。
     assert.equal(Object.hasOwn(patch, 'ebookReadMode'), false);
+    // 识别模型（0.93.0）由**字幕面板**那个下拉写，设置页从没渲染过它 ——
+    // 同一条判据：提交回去等于用打开设置时那份旧快照把用户刚选的模型盖掉。
+    assert.equal(Object.hasOwn(patch, 'asrModelId'), false);
     assert.equal(patch.fontSize, 22);
     assert.equal(patch.readingTheme, 'paper');
     // 其余默认项也要在：漏掉它们等于「保存设置」把这些项重置成默认值。
