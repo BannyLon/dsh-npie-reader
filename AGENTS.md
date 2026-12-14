@@ -72,7 +72,16 @@ DeepSeek Harness 桌面端的阅读与记录插件。仓库是 **PUBLIC**，npm 
 
 - 不直接推 `main`。一件事开一个分支：`fix/…`、`feat/…`、`docs/…`、`chore/…`
 - 提交信息用 Conventional Commits，正文写清「为什么」
-- PR 用 **Squash and merge**。合并后删本地分支：先确认 `git diff <分支> origin/main --stat` 为空，再用 `git branch -D`（Squash 后 `-d` 一定会拒绝，这是正常现象）
+- PR 用 **Squash and merge**。合并后删本地分支：**判据是 PR 状态，不是 diff**。
+  `gh pr view <分支> --json state,headRefOid` 为 `MERGED` 且 `headRefOid` 等于分支头 ⇒ 可删，
+  用 `git branch -D`（Squash 后 `-d` 一定会拒绝，这是正常现象）。从未推送过的本地分支没有 PR，
+  才退回 `git log <分支> --not main --oneline` 为空来判。
+  ★ 2026-12-14：原先写的「`git diff <分支> origin/main --stat` 为空」以及「`--not main` 计数为 0」
+    两条都不可用。diff 比的是**树**，main 一前进就永远不空 —— 实测 #6 / #7 / #8 合并后分别差
+    17 / 12 / 7 行；计数判据在 **Squash** 下永远非 0 —— 实测 #6 / #7 / #8 / #9 分别是 2 / 3 / 1 / 1 条，
+    因为 squash 后分支的提交 SHA 不进 main。两条的失败方式相同：**误报「还有未合并的工作」**，
+    后果是不敢删、分支只增不减。反过来它们也都没法区分「内容已合并」与「内容相同但分支又加了提交」，
+    只有 PR 记录同时知道合并动作与合并时的分支头。
 - 涉及用户可见行为的改动，同步更新 README、`docs/` 和 `CHANGELOG.md`（数字要和代码一致：工具数、门禁数、CI 测试文件数）
 
 ## 8. 发布
