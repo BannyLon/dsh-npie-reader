@@ -82,10 +82,18 @@ describe('0.88.0：时间戳归一', () => {
   });
 
   it('★ 日期键用本地时区，不用 toISOString', () => {
-    // 东八区凌晨 5 点：toISOString 会给出前一天。
-    const early = new Date('2026-11-18T05:00:00');
+    // 本地凌晨 5 点：在东八区，`toISOString` 会给出前一天。
+    const early = new Date(2026, 10, 18, 5, 0);
     assert.equal(dateKeyOf(early), '2026-11-18');
-    assert.equal(shortIso(early), '2026-11-17', '这条断言是给时区做对照的：UTC 确实是前一天');
+    /**
+     * 对照：`toISOString` 取的是 **UTC** 日期，所以它给哪天取决于本机时区偏移。
+     * ★ 不写死 `'2026-11-17'` —— 那样这条只能在东八区跑。CI 是 UTC，2026-12-14
+     *   第一次开全量 CI 时它红了，而代码没有错。下面按「这个时刻的 UTC 日期」
+     *   算期望值，任何时区都成立，且照样能证明两者不是同一件事。
+     */
+    const utcDayStart = Date.UTC(2026, 10, 18);
+    const expected = early.getTime() >= utcDayStart ? '2026-11-18' : '2026-11-17';
+    assert.equal(shortIso(early), expected, '对照：toISOString 取 UTC 日期，领先 UTC 5 小时以上才会差一天');
   });
 });
 

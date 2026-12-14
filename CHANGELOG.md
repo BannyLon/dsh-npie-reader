@@ -23,6 +23,16 @@
 - `docs/limits.md`：「订阅地址不设限」改成「看是谁给的」，守卫覆盖的路径从三条改为四条。
 - `net-guard.js` / `page-fetch.js` / `service.js` 三处按旧口径写的注释同步修正 —— 这次根因之一是**注释承诺的比代码做的多**：注释写着「订阅地址是你自己填的」，而工具让模型也能填。
 
+### CI 与文档一致性（同版本收尾）
+
+审计时把三个口径摆在一起才发现它们互不相等：`engines` 要求 `^24.22.3`，CI 跑 Node 22，README 写「Node 18 或更高」。README 还说 CI 跑 9 个测试文件 —— `ci.yml` 里实际列了 10 个，而 `test/` 有 **199** 个。
+
+- **Node 统一到 24**：CI 与 `engines` 对齐。此前 CI 测的是用户装不上的版本，绿了不证明什么。README 的 badge、安装要求、`node -v` 提示同步。
+- **CI 跑全量单测**：从手写 10 个文件改为 `verify-all --only test,store-guards`。手写名单的失败方式是静默的 —— 两次数据丢失事故后补的 `check-store-guards` 与 `cache-budget` 恰好都不在名单里。走门禁入口还带回 TAP 验收器（裸 `node --test` 在「一个用例都没跑」时也是 exit 0）。
+- **`permissions: contents: read`**：两个 job 一个 push 都不发，不再吃仓库默认的读写 token。
+- **数字对齐**：199 个测试文件 / 4424 条用例 / 10 项默认门禁 / 16 项重型门禁（`README.md`
+  原写 193 文件 / 9 项门禁 / CI 9 个文件，`docs/development.md` 原写 175 文件 / 4072 用例 / 重型 5 项）。
+
 ## 0.93.2 — 2026-12-13
 
 > 基线 commit `be1fabb`（v0.92.0）。四批改动同属这一版：模型与引擎（0.93.0）、

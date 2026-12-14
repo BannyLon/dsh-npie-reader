@@ -42,7 +42,13 @@ function fakeStorage(seed = {}) {
   };
 }
 
-const NOW = new Date('2026-11-11T09:30:00+08:00').getTime();
+/**
+ * ★ 「现在」也用本地分量构造，不写 `+08:00`。
+ *   `draftWhen` 走 `getHours()` / `sameDay()`，全部按**运行环境时区**算。
+ *   若这里钉死一个 +08 的绝对时刻，本机（东八区）与 CI（UTC）读到的钟点差 8 小时 ——
+ *   2026-12-14 第一次开全量 CI 时，这组用例在 UTC 上四条全红，而代码没有错。
+ */
+const NOW = new Date(2026, 10, 11, 9, 30).getTime();
 
 describe('草稿：读', () => {
   it('没存过 → null', () => {
@@ -133,22 +139,24 @@ describe('草稿：写', () => {
 });
 
 describe('草稿：时间说法', () => {
-  const at = (iso) => new Date(iso).getTime();
+  // ★ 用**本地分量**构造，不写 `+08:00`。被断言的是「本地时间怎么说」，
+  //   所以构造也得是本地时间，否则期望值只在东八区成立（CI 是 UTC）。
+  const local = (y, mo, d, hh, mm) => new Date(y, mo - 1, d, hh, mm).getTime();
 
   it('同一天只说钟点', () => {
-    assert.equal(draftWhen(at('2026-11-11T09:12:00+08:00'), NOW), '09:12');
+    assert.equal(draftWhen(local(2026, 11, 11, 9, 12), NOW), '09:12');
   });
 
   it('★ 跨夜必须说「昨天」：TTL 是 24 小时，隔夜恢复是常态', () => {
-    assert.equal(draftWhen(at('2026-11-10T23:41:00+08:00'), NOW), '昨天 23:41');
+    assert.equal(draftWhen(local(2026, 11, 10, 23, 41), NOW), '昨天 23:41');
   });
 
   it('分钟补零（`9:5` 会被读成两个数字）', () => {
-    assert.equal(draftWhen(at('2026-11-11T09:05:00+08:00'), NOW), '09:05');
+    assert.equal(draftWhen(local(2026, 11, 11, 9, 5), NOW), '09:05');
   });
 
   it('更早的日子给「M 月 D 日 HH:MM」，不当成今天', () => {
-    assert.equal(draftWhen(at('2026-08-03T21:09:00+08:00'), NOW), '8 月 3 日 21:09');
+    assert.equal(draftWhen(local(2026, 8, 3, 21, 9), NOW), '8 月 3 日 21:09');
   });
 
   it('非法时间给空串（宁可少一句，也不显示 `NaN:NaN`）', () => {

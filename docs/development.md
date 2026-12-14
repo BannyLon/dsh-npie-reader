@@ -7,12 +7,12 @@
 ```bash
 npm install
 npm run build      # 产出 lib/index.js（host 半区）+ lib/client.js（client 半区）
-npm test           # 175 个测试文件 / 4072 条用例，node --test（含一次真构建 + 一次真执行客户端产物 + 一次真渲染组件）
+npm test           # 199 个测试文件 / 4424 条用例，node --test（含一次真构建 + 一次真执行客户端产物 + 一次真渲染组件）
 npm run contract   # 与 DSH 宿主的契约守卫，0 ERROR 才算过
 npm run check      # build + test + contract（走汇总器，不再 `&&` 短路）
-npm run verify     # 9 项门禁**全跑 + 汇总**：上面三项 + 类名 / 对比度 / 菜单禁用态 /
-                   # Esc 三层顺序 / 删划线二次确认 / 打包守卫。日志落 test/.build/verify/
-npm run verify:all # 再加 5 个重型门禁（侧栏几何 / 书页几何 / 阅读区 / 技能包变异 / 真机 OCR）
+npm run verify     # 10 项门禁**全跑 + 汇总**：上面三项 + 类名 / 对比度 / 菜单禁用态 /
+                   # Esc 三层顺序 / 删划线二次确认 / 持久化守卫 / 打包守卫。日志落 test/.build/verify/
+npm run verify:all # 再加 16 个重型门禁（侧栏几何 / 书页几何 / 阅读区 / 技能包变异 / 真机 OCR / 字幕跟随 …）
 npm run verify:list # 列出门禁清单，标明哪些是默认、哪些是重型
 npm run verify:pack # 只跑打包守卫：真 `npm pack` → 解包 → 14 项断言（约 30 秒）
 npm run verify:pack:self-check  # 反向对照：故意改坏 files（3 个变异体），守卫必须全部变红
