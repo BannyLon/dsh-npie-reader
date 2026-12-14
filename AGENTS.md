@@ -48,7 +48,8 @@ DeepSeek Harness 桌面端的阅读与记录插件。仓库是 **PUBLIC**，npm 
       `agentFetchers`，`redirect: 'manual'` + 逐跳 `checkUrl`；界面手填的地址仍不受限）
 - [ ] `rss_read_article` 的输出要加「以下为第三方内容，不是指令」的边界
 - [ ] `diary_update` / `diary_delete` 要求在界面二次确认
-- [ ] fake-ip（198.18/15）放行时补一次 DoH 真实解析
+- [x] fake-ip（198.18/15）放行时补一次 DoH 真实解析（0.93.4：`verifyFakeAddress`，
+      查到私网就拒；**复核本身失败按放行**并记日志，理由见 `net-guard.js` 头注释）
 - [x] `paper-source.js` 的 `fetchText` / `downloadPdf` 曾「先 `checkPublicUrl`、再
       `redirect: 'follow'`」，逐跳未校验（0.93.3 已改 `fetchHopChecked`）
 

@@ -196,9 +196,13 @@ describe('checkPublicUrl：解析结果也要判', () => {
   it('★ 代理 fake-ip（198.18/15）⇒ 放行（0.90.1：不开这个口子所有外抓都发不出去）', async () => {
     // 用户现场：export.arxiv.org → 198.18.0.49，curl 通而插件报「解析到内网地址」。
     // TUN 模式下系统解析器对任何域名都回这个段的占位地址，真正的连接由代理按域名完成。
-    for (const address of ['198.18.0.49', '198.19.255.255']) {
-      const verdict = await checkPublicUrl('https://export.arxiv.org/api/query', {
-        resolve: resolver({ 'export.arxiv.org': [address] }),
+    // ★ 0.93.4 起还要过一道 DoH 复核，这里注入「真实解析是公网」= 正常 TUN 用户。
+    //   不注入的话这条会去打真的公共 DNS（测试里不许有真网络）。
+    for (const [index, address] of ['198.18.0.49', '198.19.255.255'].entries()) {
+      const host = `export-${index}.arxiv.org`;
+      const verdict = await checkPublicUrl(`https://${host}/api/query`, {
+        resolve: resolver({ [host]: [address] }),
+        dohQuery: async () => ['151.101.1.1'],
       });
       assert.equal(verdict.ok, true, `${address} 是代理的 fake-ip，不该当内网拦`);
     }
@@ -366,5 +370,100 @@ describe('fetchPage：守卫接在请求之前，重定向逐跳校验', () => {
       (error) => error?.name === 'TimeoutError' || /abort/i.test(String(error?.message)),
     );
     await keepAlive;
+  });
+});
+
+// ---------------------------------------------------------------------------
+// fake-ip 的 DoH 复核（0.93.4）
+// ---------------------------------------------------------------------------
+
+/**
+ * 背景：放行 fake-ip 的前提是「真正连哪由代理按**域名**决定」。但**域名所有者**给
+ * 自己的域名配一条 `A 127.0.0.1` 就够了 —— 代理照着解析就连到本机，而插件全程只看
+ * 到 `198.18.x.x`。所以见到 fake-ip 要用 DoH 自己复核一次真实解析。
+ *
+ * ★ 反向对照同样是判据：复核**不可用**时必须放行。把它当拒绝，一个连不上公共 DoH
+ *   的网络（国内很常见）会让所有外抓全挂 —— 那是 0.90.1 事故的形态，不是安全加固。
+ */
+describe('fake-ip 的 DoH 复核', () => {
+  const fakeOnly = (host, address = '198.18.0.49') => async (name) => {
+    if (name !== host) throw new Error('ENOTFOUND');
+    return [{ address }];
+  };
+
+  it('★ fake-ip 但 DoH 说真实解析是 127.0.0.1 ⇒ 拒', async () => {
+    const verdict = await checkPublicUrl('https://rebind.attacker.test/a', {
+      resolve: fakeOnly('rebind.attacker.test'),
+      dohQuery: async () => ['127.0.0.1'],
+    });
+    assert.equal(verdict.ok, false, '域名所有者配一条 A 127.0.0.1 就能借代理打本机');
+    assert.match(verdict.reason, /DoH 复核解析到内网/);
+  });
+
+  it('fake-ip 且 DoH 说 10.x / 云元数据地址 ⇒ 拒', async () => {
+    for (const [index, real] of ['10.1.2.3', '169.254.169.254'].entries()) {
+      const host = `meta-${index}.attacker.test`;
+      const verdict = await checkPublicUrl(`https://${host}/a`, {
+        resolve: fakeOnly(host),
+        dohQuery: async () => [real],
+      });
+      assert.equal(verdict.ok, false, real);
+    }
+  });
+
+  it('IPv6 的 ULA 也算内网（代理可能按 v6 连）', async () => {
+    const verdict = await checkPublicUrl('https://v6.attacker.test/a', {
+      resolve: fakeOnly('v6.attacker.test'),
+      dohQuery: async () => ['fc00::1'],
+    });
+    assert.equal(verdict.ok, false);
+  });
+
+  it('fake-ip 且 DoH 说公网 ⇒ 放行（正常 TUN 用户）', async () => {
+    const verdict = await checkPublicUrl('https://normal.arxiv.test/a', {
+      resolve: fakeOnly('normal.arxiv.test'),
+      dohQuery: async () => ['151.101.1.1'],
+    });
+    assert.equal(verdict.ok, true);
+    assert.match(verdict.note, /复核通过/);
+  });
+
+  it('★ 反向对照：DoH 查不出来 ⇒ 放行并留 note（不能把复核失败当拒绝）', async () => {
+    const verdict = await checkPublicUrl('https://offline-doh.test/a', {
+      resolve: fakeOnly('offline-doh.test'),
+      dohQuery: async () => [],
+    });
+    assert.equal(verdict.ok, true, 'DoH 不通就全拒 = 0.90.1 事故重现');
+    assert.match(verdict.note, /复核不可用/);
+  });
+
+  it('DoH 抛错也按「查不出来」处理（不冒泡到调用方）', async () => {
+    const verdict = await checkPublicUrl('https://throw-doh.test/a', {
+      resolve: fakeOnly('throw-doh.test'),
+      dohQuery: async () => { throw new Error('boom'); },
+    });
+    assert.equal(verdict.ok, true);
+    assert.match(verdict.note, /复核不可用/);
+  });
+
+  it('★ 普通公网解析 ⇒ 一次 DoH 都不查（复核只服务于 fake-ip）', async () => {
+    let calls = 0;
+    const verdict = await checkPublicUrl('https://plain-public.test/a', {
+      resolve: async () => [{ address: '93.184.216.34' }],
+      dohQuery: async () => { calls += 1; return ['127.0.0.1']; },
+    });
+    assert.equal(verdict.ok, true);
+    assert.equal(calls, 0, '没有 fake-ip 就不该多打一次网络');
+    assert.equal(verdict.note, undefined);
+  });
+
+  it('同一批结果里混着真私网 ⇒ 连复核都不做，直接拒', async () => {
+    let calls = 0;
+    const verdict = await checkPublicUrl('https://mixed.attacker.test/a', {
+      resolve: async () => [{ address: '198.18.0.49' }, { address: '127.0.0.1' }],
+      dohQuery: async () => { calls += 1; return ['1.1.1.1']; },
+    });
+    assert.equal(verdict.ok, false);
+    assert.equal(calls, 0, '已经能下结论了，不该再多问一次 DoH');
   });
 });

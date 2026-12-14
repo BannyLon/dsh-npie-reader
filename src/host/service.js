@@ -304,7 +304,12 @@ export class RssService {
      */
     this.pageGuard = typeof config.pageGuard === 'function'
       ? config.pageGuard
-      : (target) => checkPublicUrl(target);
+      /**
+       * ★ `log` 只用来记「fake-ip 且 DoH 复核不可用」这一种情形（0.93.4）。
+       *   复核失败按放行处理，但必须留痕：真出事时要知道当时是「查过、没查到」还是
+       *   「压根没查」。没有这条日志，两种状态在事后完全分不开。
+       */
+      : (target) => checkPublicUrl(target, { log: (message) => this.ctx.logger.info(message) });
     /**
      * 数据文件读不出来时的原因（读得出来就是 undefined）。
      *

@@ -30,6 +30,18 @@
  * ★ 解析失败一律**拒绝**（fail-closed）：宁可「这次读不到原文」，也不要在解析器
  *   被投毒/劫持时放行。调用方（`hydrateBody`）本来就把任何失败退化成 null。
  *
+ * ★ fake-ip 情形要**复核**（0.93.4）：放行「解析到 `198.18/15`」的前提是「真正连哪
+ *   由代理按**域名**决定」。但代理按域名解析出来的也可能是私网 —— 一个域名所有者给
+ *   自己的域名配一条 `A 127.0.0.1` 就够了，全程不需要碰用户的机器、也不需要投毒任何
+ *   DNS。所以见到 fake-ip 时用 DoH 自己再查一次真实 A/AAAA（`verifyFakeAddress`），
+ *   查到私网就拒。
+ *
+ *   复核**失败**（端点不通 / 被墙 / 超时）按**放行**处理，这与主判据的 fail-closed
+ *   不同，理由不是「宽容」而是「判据不同」：系统解析是**成功**的（只是结果是占位
+ *   地址），失败的是事后复核这一层附加手段。若把复核失败也当拒绝，一个连不上公共
+ *   DoH 的网络（国内很常见）会让**所有**外抓全挂 —— 那正是 0.90.1 事故的形态。
+ *   它与「DNS 解析失败 ⇒ 拒」不矛盾：后者是主判据没拿到答案，前者是答案拿到了。
+ *
  * ★ 残余风险（写在明面上，不假装没有）：DNS 解析与实际连接之间仍有 TOCTOU 窗口
  *   （解析时是公网、连接时变成 127.0.0.1）。要彻底关掉得自己建 socket 连解析出的 IP，
  *   Node 的 `fetch` 做不到。重定向那一半已经堵住了（逐跳校验，见 `service.js` 的
@@ -204,16 +216,155 @@ export function isPrivateHostname(hostname) {
 const defaultResolve = async (host) => lookup(host, { all: true, verbatim: true });
 
 /**
+ * DoH 端点。三个都收 `application/dns-json`，按「先国内的、再国外的」排 ——
+ * 国内网络到 1.1.1.1 / dns.google 常不通，`dns.alidns.com` 基本可达；
+ * 反过来在海外时前两个更快。任何一家给出答案就够，任意两家都不通也不算致命。
+ */
+const DOH_ENDPOINTS = [
+  'https://dns.alidns.com/resolve',
+  'https://cloudflare-dns.com/dns-query',
+  'https://dns.google/resolve',
+];
+
+/** 单个端点超时。三个端点 × 2 秒 ≈ 最坏 6 秒，但下面的总预算先兜住。 */
+const DOH_QUERY_TIMEOUT_MS = 2000;
+
+/**
+ * 一次复核的总预算（A 与 AAAA 并行，所以实际等待远小于 3 × 2 秒）。
+ *
+ * ★ 必须有这个上限：`checkPublicUrl` 挂在**每一跳**抓取前面，图省事把每个端点都试满
+ *   就是给每次外抓加最多 6 秒。一条订阅刷新几十个条目时，这个数字会变成「界面卡住」。
+ */
+const DOH_TOTAL_BUDGET_MS = 4000;
+
+/** 成功结果缓存 5 分钟；失败只缓存 1 分钟（早点重试，又不至于每条都撞一次超时）。 */
+const DOH_CACHE_TTL_MS = 5 * 60_000;
+const DOH_CACHE_FAIL_TTL_MS = 60_000;
+const DOH_CACHE_MAX = 200;
+const dohCache = new Map();
+
+/**
+ * 用 DoH 查一次真实解析结果（A + AAAA 并行）。
+ *
+ * 只取 `type` 为 1（A）与 28（AAAA）的 `Answer`：CNAME（5）的 `data` 是域名不是地址，
+ * 混进来会让 `isPrivateAddress` 判成「不是 IP」而静默放过。
+ *
+ * @param {string} host
+ * @param {{ fetchImpl?: typeof fetch }} [options]
+ * @returns {Promise<string[]>} 地址列表；空数组表示「这次查不到」（不通 / 超时 / NXDOMAIN）。
+ */
+async function defaultDohQuery(host, { fetchImpl = globalThis.fetch } = {}) {
+  const started = Date.now();
+
+  const queryType = async (type) => {
+    for (const base of DOH_ENDPOINTS) {
+      const left = DOH_TOTAL_BUDGET_MS - (Date.now() - started);
+      if (left <= 0) return [];
+      try {
+        const response = await fetchImpl(`${base}?name=${encodeURIComponent(host)}&type=${type}`, {
+          headers: { accept: 'application/dns-json' },
+          signal: AbortSignal.timeout(Math.min(DOH_QUERY_TIMEOUT_MS, left)),
+          // 复核请求自己也不跟重定向：跟着跑等于把「查哪家」的决定权交出去。
+          redirect: 'manual',
+        });
+        if (!response.ok) continue;
+        const payload = await response.json();
+        /**
+         * 两种非 0 状态要分开处理（2026-12-14 实测：`dns.alidns.com` 可用，而
+         * `cloudflare-dns.com` / `dns.google` 在国内直接 fetch failed / 超时）：
+         *   - NXDOMAIN(3) 是**权威答案**：这个域名不存在，换端点问也是同一个结论；
+         *   - SERVFAIL(2) / REFUSED(5) 很可能是**这一家**的问题，换下家再试。
+         */
+        if (payload?.Status === 3) return [];
+        if (payload?.Status !== 0) continue;
+        return (payload.Answer ?? [])
+          .filter((answer) => answer?.type === 1 || answer?.type === 28)
+          .map((answer) => String(answer.data ?? ''));
+      } catch {
+        // 这个端点不通（被墙 / 超时 / 证书问题）：换下一个。
+      }
+    }
+    return [];
+  };
+
+  const [v4, v6] = await Promise.all([queryType('A'), queryType('AAAA')]);
+  return [...v4, ...v6].filter((address) => address !== '');
+}
+
+/**
+ * 带缓存的复核。
+ *
+ * ★ 缓存键只有主机名，不含端口：同一个域名在不同端口上的解析结果一样。
+ * ★ 失败也缓存（1 分钟）：否则一条订阅里几十个条目会各自把三个端点试一遍。
+ */
+async function resolveFakeAddressReal(host, dohQuery) {
+  const cached = dohCache.get(host);
+  const now = Date.now();
+  if (cached && now - cached.at < (cached.addresses.length > 0 ? DOH_CACHE_TTL_MS : DOH_CACHE_FAIL_TTL_MS)) {
+    return cached.addresses;
+  }
+  const addresses = await dohQuery(host);
+  if (dohCache.size >= DOH_CACHE_MAX) {
+    const oldest = dohCache.keys().next().value;
+    if (oldest !== undefined) dohCache.delete(oldest);
+  }
+  dohCache.set(host, { addresses, at: now });
+  return addresses;
+}
+
+/**
+ * 系统解析给出 fake-ip 时，复核「代理真正会连到哪里」。
+ *
+ * @param {string} host
+ * @param {string} fakeAddress 系统解析给出的那个 `198.18/15` 地址（只用于文案）。
+ * @param {{ dohQuery?: (host: string) => Promise<string[]>, log?: (message: string) => void }} options
+ * @returns {Promise<{ ok: boolean, reason?: string, note?: string }>}
+ */
+async function verifyFakeAddress(host, fakeAddress, { dohQuery = defaultDohQuery, log = () => {} } = {}) {
+  let addresses = [];
+  try {
+    addresses = await resolveFakeAddressReal(host, dohQuery);
+  } catch {
+    addresses = [];
+  }
+  if (!Array.isArray(addresses) || addresses.length === 0) {
+    /**
+     * ★ 放行 + 留一条日志。这不是「没查出问题」，是「没能查」。两者要能区分：
+     *   真出事时运维需要知道当时复核是否可用，否则这条路径永远是一片空白。
+     */
+    log(`外抓守卫：${host} 解析到代理虚拟地址 ${fakeAddress}，DoH 复核不可用，按放行处理`);
+    return { ok: true, note: `代理虚拟地址（${host} → ${fakeAddress}），DoH 复核不可用` };
+  }
+  for (const address of addresses) {
+    if (isPrivateAddress(address)) {
+      return {
+        ok: false,
+        reason: `代理虚拟地址（${host} → ${fakeAddress}），但 DoH 复核解析到内网地址（${address}）`,
+      };
+    }
+  }
+  return { ok: true, note: `代理虚拟地址（${host} → ${fakeAddress}），DoH 复核通过` };
+}
+
+/**
  * 这个 URL 能不能让插件去抓。
  *
  * @param {string} rawUrl - 待检查的地址。
  * @param {{ resolve?: (host: string) => Promise<Array<{ address: string }|string>>,
- *           allowProtocols?: string[] }} [options]
- *   `resolve` 可注入（单测用假解析器，不碰真 DNS）。
- * @returns {Promise<{ ok: boolean, reason?: string, url?: URL }>}
+ *           allowProtocols?: string[],
+ *           dohQuery?: (host: string) => Promise<string[]>,
+ *           log?: (message: string) => void }} [options]
+ *   `resolve` / `dohQuery` 可注入（单测用假解析器与假 DoH，不碰真网络）。
+ *   `note` 只用于说明「fake-ip 且复核结果如何」，不参与放行判定。
+ * @returns {Promise<{ ok: boolean, reason?: string, url?: URL, note?: string }>}
  */
 export async function checkPublicUrl(rawUrl, options = {}) {
-  const { resolve = defaultResolve, allowProtocols = ['http:', 'https:'] } = options;
+  const {
+    resolve = defaultResolve,
+    allowProtocols = ['http:', 'https:'],
+    dohQuery = defaultDohQuery,
+    log = () => {},
+  } = options;
   let url;
   try {
     url = new URL(String(rawUrl));
@@ -236,20 +387,35 @@ export async function checkPublicUrl(rawUrl, options = {}) {
   if (!Array.isArray(records) || records.length === 0) {
     return { ok: false, reason: `主机名没有解析结果（${host}）` };
   }
+  /**
+   * ★ 出现 fake-ip 时**不在此处下结论**，先记下来，循环结束后统一复核。
+   *   顺序很关键：同一批结果里若还有真的私网地址，那条要先拒 —— 那才是
+   *   「DNS 被投毒指到本机」的直接形态，不该被后面的复核拖慢。
+   */
+  let fakeAddress;
   for (const record of records) {
     const address = typeof record === 'string' ? record : record?.address;
     if (typeof address !== 'string' || address === '') {
       return { ok: false, reason: `解析结果不可用（${host}）` };
     }
-    if (isPrivateAddress(address)) {
-      /**
-       * 代理的 fake-ip（`198.18/15`）不算「指向内网」，见 `isProxyFakeAddress`
-       * 上面那段：它是「这台机器装了代理」的指纹，把它拦掉等于让插件一条外抓
-       * 都发不出去。
-       */
-      if (isProxyFakeAddress(address)) continue;
-      return { ok: false, reason: `域名解析到内网地址（${host} → ${address}）` };
+    if (!isPrivateAddress(address)) continue;
+    /**
+     * 代理的 fake-ip（`198.18/15`）不算「指向内网」，见 `isProxyFakeAddress`
+     * 上面那段：它是「这台机器装了代理」的指纹，拦掉等于让插件一条外抓都发不出去。
+     */
+    if (isProxyFakeAddress(address)) {
+      fakeAddress = address;
+      continue;
     }
+    return { ok: false, reason: `域名解析到内网地址（${host} → ${address}）` };
   }
-  return { ok: true, url };
+  if (fakeAddress === undefined) return { ok: true, url };
+
+  /**
+   * 走到这里说明：系统解析只给出代理的占位地址，真正的连接目标由**代理按域名**决定。
+   * 那就不该停在「它是 fake-ip 所以放行」—— 代理解析出来的也可能是私网。
+   */
+  const verdict = await verifyFakeAddress(host, fakeAddress, { dohQuery, log });
+  if (!verdict.ok) return { ok: false, reason: verdict.reason };
+  return { ok: true, url, note: verdict.note };
 }
