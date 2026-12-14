@@ -313,3 +313,50 @@
   测试假数据不能照着文档造，要照着真机形态造。
   守卫：`test/book-source.test.mjs` 的假 TREE 已改成单层形态，并钉住「子目录与
   更深层的书都扫得到」「中间某层失败不吞掉整棵树」。
+- **本机识别一律失败：`ffmpeg` 退出码 196，换哪个模型都一样**。三条引擎的第一步
+  都是 `ffmpeg -i <远端 url>`（模型在第二步），而 ffmpeg 不读系统代理、且只认
+  **小写** `http_proxy`。目标托管（`media.blubrry.com`）在这台机器上既被 DNS 污染
+  （`162.125.2.6` + Facebook 段 IPv6）又被 TCP 阻断 —— 「浏览器放得出来」与
+  「识别跑不动」并不矛盾，两者走的不是同一条网络栈。
+  修法：新增 `resolveFfmpegProxy`（设置项 > 小写环境变量 > 大写环境变量 > 直连），
+  `-http_proxy` 排在 `-i` 之前传给 ffmpeg；顺手把 `slice(-300)` 改成头 80 + 尾 219，
+  并把网络类失败改写成「音频没取回来……这一步与识别模型无关」。
+  守卫：`test/asr.test.mjs`（`resolveFfmpegProxy` 的四条取值判据、`toWav` 的参数
+  形状与**位置**、`cropProcessLog` 不切头、`explainAudioFetchFailure` 不许把
+  「解码失败 / 磁盘满」说成网络问题）+ `test/reading-settings.test.mjs`
+  （代理字段的校验，以及「未知键静默丢弃」的反向对照）。
+- **取音频要 20 分钟以上，界面只有一条来回走的滚动条**。上一行修好「取不到」之后
+  暴露的下一层：ffmpeg 只会单连接顺序读远端地址。实测这一集 156.8 MB，单连接
+  80–160 KB/s ⇒ 24 分钟；解码本身只要几秒。于是「这一集要几十秒」这句文案在真正
+  要等的那一段是错的，用户据此判断为卡死。
+  修法：新增 `audio-fetch.js`，先用插件自己的抓取（`proxy-fetch.js` 走 CONNECT
+  隧道）落地成本地文件，再让 ffmpeg 解本地文件。分块 4 MB × 3 并发，断点续传，
+  逐跳 `checkPublicUrl`。实测同一集 309 秒取到 112 MB、约 370 KB/s，约 7 分钟
+  （3.3 倍）。界面改成 `43.1 MB / 156.8 MB · 约剩 5 分钟`。
+  ★ 三条参数都是被实测逼出来的：keepAlive 复用到被掐断的连接会得到
+  `ECONNRESET before secure TLS …`（池里几条一起坏，重试三次全撞同一处）；8 MB
+  分块两次都在 46 MB / 100 MB 处被掐；RST 是必然会遇上的，所以必须有
+  `.part.json` 断点续传，否则「重试」等于「从头再等 7 分钟」。
+  守卫：`test/audio-fetch.test.mjs`（代理地址只认 http、拒绝时 `AUDIO_BLOCKED`
+  且消息带地址、空地址给 `AUDIO_NO_URL`、1 GB 上限是常量）。真机验证：
+  `node -e` 实下 156.8 MB 全程无 RST。
+
+- **音频已经取到 42 MB，界面还在说「正在解码，几秒到一分钟」—— 字节进度死在传输层**（0.93.7）。
+  现象：0.93.6 之后用户重跑识别，面板仍停在「音频已取回，正在解码（本地文件，
+  通常几秒到一分钟）」并给一条来回滚的条。而磁盘上 `<stem>.src.part` 正在长
+  （实测 22:40 时 `.part.json` 写着 `done:[0..8]`、实际占用 42.6 MB/160.6 MB、
+  5 秒内还在涨 1.7 MB），ffmpeg 一个都没起。
+  根因：宿主 `asrJobView` 已经返回 `phase` / `fetchedBytes` / `audioBytes` /
+  `fetchRate`，但 `ReaderPage` 的轮询 `setAsr` 是**手写字段映射**，只抄了
+  `done` / `total` / `segments` / `preview` ⇒ `asr.phase` 恒为 `undefined`，
+  `asr.phase === 'fetching' ? ... : ...` 永远走 else 分支。
+  ★ 这一类缺陷的形态固定：两端各写一份字段表，加字段时只改一端。编译通过、
+    类型检查（本仓无 TS）也不会报，真渲染测试同样测不出 —— 它把 props 直接灌给
+    组件，绕开了传输层。
+  修法：`ReaderPage` 两处 `setAsr`（起任务快照 + 每 1.2 秒轮询）补齐四字段；
+  `preparing` 与 `decoding` 分开措辞（前者还没请求第一个字节）；总长未知时用
+  往复条而不是固定 12% 的条。
+  守卫：`test/transcript-asr-render.test.mjs` 新增「取音频阶段的进度渲染」一组
+  （含「没有 phase 时不许冒充正在取音频」的反向对照），以及一条**源码守卫**：
+  slice 出 `transcriptionStatus(audioKey)` 之后 900 字符，断言含那四个 `now.*`
+  映射，并先断言切片内含 `done: now.done` 防切片位置失效导致空过。

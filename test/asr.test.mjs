@@ -26,8 +26,10 @@ import {
   buildHotwords,
   buildPrompt,
   cleanCues,
+  cropProcessLog,
   engineOfModel,
   ensureModel,
+  explainAudioFetchFailure,
   fetchToFile,
   findExecutable,
   modelPathOf,
@@ -36,6 +38,7 @@ import {
   parseSrt,
   probeAsr,
   recognizeSlice,
+  resolveFfmpegProxy,
   toWav,
   writeSilentWav,
 } from '../src/host/asr.js';
@@ -416,6 +419,137 @@ describe('toWav', () => {
       () => toWav({ ffmpeg: '', url: 'http://example.org/a.mp3', outPath: join(dir, 'a.wav') }),
       (error) => error instanceof AsrError && error.status === 501 && error.code === 'ASR_NO_FFMPEG',
     );
+  });
+});
+
+/**
+ * 假 ffmpeg：只做两件事 —— 把参数原样存一份（供断言「有没有把 -http_proxy 传给它、
+ * 传在哪个位置」），以及造一个 40 KB 的「解码结果」（`toWav` 要求 > 1000 字节）。
+ *
+ * ★ 为什么不用真 ffmpeg：真二进制要读真网络。这一层要钉住的是**参数形状**，而参数
+ *   形状与「这个网站通不通」无关 —— 用真二进制只会把测试绑到当时的网络状态上。
+ */
+async function fakeFfmpeg(dir, { stderr = '', code = 0 } = {}) {
+  const bin = join(dir, 'ffmpeg');
+  const argsFile = join(dir, 'args.txt');
+  await writeFile(bin, [
+    '#!/bin/sh',
+    `printf '%s\\n' "$@" > '${argsFile}'`,
+    ...(stderr === '' ? [] : [`printf '%s\\n' '${stderr}' >&2`]),
+    'last=""',
+    'for a in "$@"; do last="$a"; done',
+    'head -c 40000 /dev/zero > "$last"',
+    `exit ${code}`,
+    '',
+  ].join('\n'));
+  await chmod(bin, 0o755);
+  return { bin, argsFile };
+}
+
+describe('resolveFfmpegProxy', () => {
+  it('设置里手填的优先于环境变量', () => {
+    assert.equal(resolveFfmpegProxy({
+      configured: 'http://127.0.0.1:10806',
+      env: { https_proxy: 'http://127.0.0.1:7890' },
+    }), 'http://127.0.0.1:10806');
+  });
+
+  it('★ 大写 HTTP_PROXY 也认：这一次是我们显式翻成命令行参数的', () => {
+    // 反向对照：ffmpeg **自己不读**大写变量（实测报错与不设代理逐字相同）。
+    // 所以这条测的不是 ffmpeg 的行为，而是「我们替它翻了」。
+    assert.equal(resolveFfmpegProxy({ env: { HTTP_PROXY: 'http://127.0.0.1:3' } }), 'http://127.0.0.1:3');
+  });
+
+  it('小写优先于大写（与 ffmpeg 自己的优先级一致）', () => {
+    assert.equal(resolveFfmpegProxy({
+      env: { HTTP_PROXY: 'http://127.0.0.1:1', http_proxy: 'http://127.0.0.1:2' },
+    }), 'http://127.0.0.1:2');
+  });
+
+  it('socks5 / https 代理一律返回空（-http_proxy 只认 HTTP CONNECT）', () => {
+    assert.equal(resolveFfmpegProxy({ env: { all_proxy: 'socks5://127.0.0.1:1080' } }), '');
+    assert.equal(resolveFfmpegProxy({ configured: 'socks5://127.0.0.1:1080', env: {} }), '');
+    // ★ env 必须显式给空：默认值是 `process.env`，测试机自己的代理会把这条判据盖掉。
+    assert.equal(resolveFfmpegProxy({ configured: 'https://127.0.0.1:8443', env: {} }), '');
+  });
+
+  it('什么都没有时返回空串（= 直连，不能凭空造一个代理）', () => {
+    assert.equal(resolveFfmpegProxy({ env: {} }), '');
+    assert.equal(resolveFfmpegProxy({ configured: '   ', env: {} }), '');
+  });
+});
+
+describe('toWav：音频走代理', () => {
+  it('给了代理就传 -http_proxy，且排在 -i 之前', async () => {
+    const dir = await tempDir('ffmpeg-proxy');
+    const { bin, argsFile } = await fakeFfmpeg(dir);
+    const seconds = await toWav({
+      ffmpeg: bin,
+      url: 'https://media.example.org/a.mp3',
+      outPath: join(dir, 'a.wav'),
+      proxy: 'http://127.0.0.1:10806',
+    });
+    const args = (await readFile(argsFile, 'utf8')).trim().split('\n');
+    assert.equal(args[args.indexOf('-http_proxy') + 1], 'http://127.0.0.1:10806');
+    /**
+     * ★ 位置也要钉住：写在 `-i` 之后 ffmpeg 会把它当输出选项**静默忽略**，
+     *   症状是「填了代理还是超时」，而且没有任何报错指向参数顺序。
+     */
+    assert.ok(args.indexOf('-http_proxy') < args.indexOf('-i'), args.join(' '));
+    assert.equal(seconds, 1);
+  });
+
+  it('没给代理时一个多余参数都不加', async () => {
+    const dir = await tempDir('ffmpeg-noproxy');
+    const { bin, argsFile } = await fakeFfmpeg(dir);
+    await toWav({ ffmpeg: bin, url: 'https://media.example.org/a.mp3', outPath: join(dir, 'a.wav') });
+    const args = (await readFile(argsFile, 'utf8')).trim().split('\n');
+    assert.equal(args.includes('-http_proxy'), false, args.join(' '));
+    assert.equal(args[args.indexOf('-i') + 1], 'https://media.example.org/a.mp3');
+  });
+
+  it('连不上时说「音频没取回来」并点名与模型无关，而不是丢一串 tcp 日志', async () => {
+    const dir = await tempDir('ffmpeg-net');
+    const { bin } = await fakeFfmpeg(dir, {
+      stderr: '[tcp @ 0x1] Connection to tcp://media.example.org:443 failed: Operation timed out',
+      code: 1,
+    });
+    await assert.rejects(
+      () => toWav({ ffmpeg: bin, url: 'https://media.example.org/a.mp3', outPath: join(dir, 'a.wav') }),
+      (error) => error.code === 'ASR_AUDIO_UNREACHABLE'
+        && /media\.example\.org/.test(error.message)
+        && /与识别模型无关/.test(error.message)
+        && /当前直连/.test(error.message),
+    );
+  });
+});
+
+describe('cropProcessLog', () => {
+  it('超长时头尾都留，且不把开头那个词切掉', () => {
+    const line = `Connection to tcp://media.blubrry.com:443 failed: Operation timed out ${'x'.repeat(400)}`;
+    const text = cropProcessLog(line, 300);
+    // 0.93.5 之前的写法是 slice(-300)，于是界面上的开头是「onnection」。
+    assert.ok(text.startsWith('Connection to tcp://media.blubrry.com'), text.slice(0, 60));
+    assert.ok(text.length <= 300, String(text.length));
+    assert.ok(text.includes('…'), '要标出中间被省略');
+  });
+
+  it('短消息原样返回（不画蛇添足加省略号）', () => {
+    assert.equal(cropProcessLog('boom'), 'boom');
+  });
+});
+
+describe('explainAudioFetchFailure', () => {
+  it('★ 解码失败 / 磁盘满不许被改写成网络问题', () => {
+    const decode = new AsrError('ffmpeg 退出码 1：Invalid data found when processing input', 500, 'ASR_SPAWN');
+    assert.equal(explainAudioFetchFailure(decode, { url: 'https://a/b.mp3' }), decode);
+    const disk = new AsrError('ffmpeg 退出码 1：No space left on device', 500, 'ASR_SPAWN');
+    assert.equal(explainAudioFetchFailure(disk, { url: 'https://a/b.mp3' }), disk);
+  });
+
+  it('非 ASR_SPAWN 的错误原样透传', () => {
+    const other = new AsrError('音频解码后是空的', 422, 'ASR_EMPTY_AUDIO');
+    assert.equal(explainAudioFetchFailure(other, { url: 'https://a/b.mp3' }), other);
   });
 });
 

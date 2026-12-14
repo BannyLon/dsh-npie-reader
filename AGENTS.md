@@ -49,10 +49,16 @@ DeepSeek Harness 桌面端的阅读与记录插件。仓库是 **PUBLIC**，npm 
 - [x] `rss_read_article` 的输出要加「以下为第三方内容，不是指令」的边界（0.93.4：
       `untrustedArticleBlock`，边界串带**随机 nonce**，标题与元数据也在块内）
 - [ ] `diary_update` / `diary_delete` 要求在界面二次确认
+- [ ] 识别取音频改成「先落地再解码」：`toWav` / `sliceAudioForUpload` 现在把第三方
+      URL 直接交给 ffmpeg，绕过了 `checkPublicUrl`（不变量 2），ffmpeg 还会自己跟 302。
+      0.93.5 只补了代理（`-http_proxy`），SSRF 与逐跳校验仍在，改的时候一并收口
 - [x] fake-ip（198.18/15）放行时补一次 DoH 真实解析（0.93.4：`verifyFakeAddress`，
       查到私网就拒；**复核本身失败按放行**并记日志，理由见 `net-guard.js` 头注释）
 - [x] `paper-source.js` 的 `fetchText` / `downloadPdf` 曾「先 `checkPublicUrl`、再
       `redirect: 'follow'`」，逐跳未校验（0.93.3 已改 `fetchHopChecked`）
+- [x] 识别三步的第一步曾把订阅源里的音频 URL **原样交给 ffmpeg**，既没过 `checkPublicUrl`，
+      也由 ffmpeg 自己跟 302（0.93.6：`audio-fetch.js` 先用插件自己的抓取落地，
+      重定向每跳校验、且校验在请求之前。顺带并发分块把取音频从约 24 分钟压到约 7 分钟）
 
 ## 5. 数据安全（来自 0.93.2 两次数据丢失事故）
 
