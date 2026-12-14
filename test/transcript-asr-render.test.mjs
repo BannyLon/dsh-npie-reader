@@ -196,7 +196,8 @@ describe('没字幕时的识别入口（0.84.0 起三档引擎）', () => {
   });
 
   it('解码阶段（还没有片数）：说「正在解码」而不是「第 0/? 片」', async () => {
-    const html = await renderEmpty({ status: 'running', done: 0, total: 0, segments: 0 });
+    // 0.93.7 起相位是显式的：`preparing` 与 `decoding` 分开说，所以这里必须写 phase。
+    const html = await renderEmpty({ status: 'running', done: 0, total: 0, segments: 0, phase: 'decoding' });
     assert.match(html, /正在解码/);
     // ★ 反向对照：写死「第 0/? 片」就是一句假话 —— 片数要解码完才知道。
     assert.doesNotMatch(html, /第 0\//);
@@ -359,5 +360,78 @@ describe('下载阶段的进度与取消（0.93.2）', () => {
     assert.doesNotMatch(html, /\/ 0\.0 MB/);
     // 出口仍要在：没法报进度不代表没法取消。
     assert.match(html, />取消下载<\/button>/);
+  });
+});
+
+/**
+ * 取音频 / 解码 / 准备 三段（0.93.7）。
+ *
+ * ★ 为什么单独立一组：0.93.6 把这三段分开渲染了，但**轮询映射漏了字段** ——
+ *   `asr.phase` 永远是 undefined，面板稳定地走进「正在解码」那一支，把「下载 153 MB
+ *   要 7 分钟」说成「几秒到一分钟」。用例必须绑在两处：
+ *   一是这里的真渲染（分支是否互斥），二是下面的源码守卫（字段有没有被映射进来）。
+ *   只做前者，漏字段这个缺陷照样全绿。
+ */
+describe('取音频阶段的进度渲染（0.93.7）', () => {
+  const MB = 1024 * 1024;
+
+  it('取音频中：给真实字节进度与预计剩余，而不是「正在解码」', async () => {
+    const html = await renderEmpty({
+      status: 'running', done: 0, total: 0, phase: 'fetching',
+      fetchedBytes: 45 * MB, audioBytes: 153 * MB, fetchRate: 400 * 1024,
+    });
+    assert.match(html, /正在取音频：45\.0 MB \/ 153\.0 MB/);
+    assert.match(html, /约剩 5 分钟/);
+    // 反向对照：这一段绝不能同时出现「已取回」——那正是缺陷时的样子。
+    assert.doesNotMatch(html, /音频已取回/);
+    // 出口要在：下载是最长的一段，不能只给进度不给停。
+    assert.match(html, />停止<\/button>/);
+  });
+
+  it('★ 没有 phase 时不冒充「正在取音频」（防止把默认值当成进度）', async () => {
+    const html = await renderEmpty({ status: 'running', done: 0, total: 0 });
+    assert.doesNotMatch(html, /正在取音频/);
+  });
+
+  it('总长未知：用往复条，不画一条固定在 12% 的假进度', async () => {
+    const html = await renderEmpty({
+      status: 'running', done: 0, total: 0, phase: 'fetching', fetchedBytes: 3 * MB, audioBytes: 0,
+    });
+    assert.match(html, /正在取音频：3\.0 MB/);
+    assert.doesNotMatch(html, /153\.0 MB/);
+    assert.match(html, /npr-tr-bar is-busy/);
+  });
+
+  it('准备阶段与解码阶段说不同的话：一个还没请求第一个字节', async () => {
+    const preparing = await renderEmpty({ status: 'running', done: 0, total: 0, phase: 'preparing' });
+    assert.match(preparing, /正在准备/);
+    assert.doesNotMatch(preparing, /音频已取回/);
+    const decoding = await renderEmpty({ status: 'running', done: 0, total: 0, phase: 'decoding' });
+    assert.match(decoding, /音频已取回，正在解码/);
+    assert.doesNotMatch(decoding, /正在准备/);
+  });
+});
+
+/**
+ * 源码守卫：宿主 `asrJobView` 给的相位与字节，必须真的被轮询写回 state。
+ *
+ * ★ 真渲染测不出这个缺陷：它直接把 `phase` 塞进 props。缺陷在**传输层**——
+ *   `ReaderPage` 的 `setAsr` 手写字段映射，漏一个就是一行静默的谎话。
+ * ★ 切片而不是全文 grep：`phase:` 在别处也出现（选模型那段没有，但 `job.phase`
+ *   在宿主侧有）。用「transcriptionStatus 之后 N 个字符」把范围钉在轮询回调里。
+ * ★ 防假阴性：先断言切片里**必然**含 `done: now.done`（这个字段一直在）。
+ *   切片位置写错时它会先红，而不是让四条断言全部空过。
+ */
+describe('识别状态轮询必须带回相位与字节（0.93.7）', () => {
+  it('ReaderPage 的轮询映射含 phase / fetchedBytes / audioBytes / fetchRate', () => {
+    const source = readFileSync(join(pluginRoot, 'src/client/ReaderPage.jsx'), 'utf8');
+    const at = source.indexOf('transcriptionStatus(audioKey)');
+    assert.ok(at > 0, '轮询调用点不见了，守卫的切片位置要重定');
+    const slice = source.slice(at, at + 900);
+    assert.match(slice, /done: now\.done/, '切片没落在轮询回调里');
+    assert.match(slice, /phase: now\.phase/);
+    assert.match(slice, /fetchedBytes: now\.fetchedBytes/);
+    assert.match(slice, /audioBytes: now\.audioBytes/);
+    assert.match(slice, /fetchRate: now\.fetchRate/);
   });
 });

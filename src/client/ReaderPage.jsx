@@ -2127,6 +2127,13 @@ export function ReaderPage({ api, SessionProvider, renderSlot }) {
         segments: job.segments ?? 0,
         preview: job.preview ?? [],
         engine: job.engine ?? previous.engine,
+        // 0.93.7：取音频阶段的字段必须一起收下。漏了这几个，`asr.phase` 永远是
+        // undefined，面板就永远走「正在解码」那一支 —— 于是「下载 156 MB 要 7 分钟」
+        // 被渲染成一句「通常几秒到一分钟」，用户只能看着一根来回滚的条。
+        phase: job.phase ?? '',
+        fetchedBytes: job.fetchedBytes ?? 0,
+        audioBytes: job.audioBytes ?? 0,
+        fetchRate: job.fetchRate ?? 0,
         error: '',
       }));
       for (;;) {
@@ -2141,6 +2148,12 @@ export function ReaderPage({ api, SessionProvider, renderSlot }) {
           total: now.total ?? 0,
           segments: now.segments ?? 0,
           preview: now.preview ?? [],
+          // 0.93.7：同上。轮询每 1.2 秒一次，没这几行「正在取音频：43.1 MB / 156.8 MB」
+          // 根本不会出现 —— 面板只看得到 status/done/total，据此只能猜。
+          phase: now.phase ?? '',
+          fetchedBytes: now.fetchedBytes ?? 0,
+          audioBytes: now.audioBytes ?? 0,
+          fetchRate: now.fetchRate ?? 0,
         }));
         if (now.status === 'done') {
           // 完成后**重读一遍字幕**（走缓存，不联网）：宿主刚落盘，这一读就把面板换成正文。

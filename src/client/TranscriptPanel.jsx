@@ -621,11 +621,13 @@ export function TranscriptPanel({
                   : `正在取音频：${bytesLabel(asr.fetchedBytes ?? 0)}`}
                 {remainLabel(asr)}
               </p>
-              <div className="npr-tr-bar" role="progressbar"
+              {/* 总长未知（服务端没给 Content-Length）时不能画一条固定 12% 的条：
+                  那看起来就是「卡在 12%」。这种情况用往复条，语义是「在动，但算不出比例」。 */}
+              <div className={`npr-tr-bar${asr.audioBytes > 0 ? '' : ' is-busy'}`} role="progressbar"
                 aria-valuemin={0} aria-valuemax={asr.audioBytes || 100}
                 aria-valuenow={asr.audioBytes > 0 ? (asr.fetchedBytes ?? 0) : 0}
                 aria-valuetext={`已取 ${bytesLabel(asr.fetchedBytes ?? 0)}`}>
-                <span style={{ width: `${asr.audioBytes > 0 ? Math.min(100, ((asr.fetchedBytes ?? 0) / asr.audioBytes) * 100) : 12}%` }} />
+                <span style={asr.audioBytes > 0 ? { width: `${Math.min(100, ((asr.fetchedBytes ?? 0) / asr.audioBytes) * 100)}%` } : undefined} />
               </div>
               <p className="npr-tr-hint">
                 这一步是下载整集音频，取完才开始识别。墙外音频的瓶颈通常在这里。
@@ -634,8 +636,18 @@ export function TranscriptPanel({
             </>
           ) : (
             <>
-              <p className="npr-tr-hint" role="status">音频已取回，正在解码（本地文件，通常几秒到一分钟）…</p>
-              <div className="npr-tr-bar is-busy" role="progressbar" aria-valuetext="正在解码">
+              {/*
+                0.93.7：`preparing` 与 `decoding` 必须分开说。`preparing` 是宿主刚接下
+                任务、还在探 ffmpeg/模型；写「音频已取回」在那里是假话 —— 音频连
+                第一个字节都还没请求。
+              */}
+              <p className="npr-tr-hint" role="status">
+                {asr.phase === 'decoding'
+                  ? '音频已取回，正在解码（本地文件，通常几秒到一分钟）…'
+                  : '正在准备（检查 ffmpeg 与模型）…'}
+              </p>
+              <div className="npr-tr-bar is-busy" role="progressbar"
+                aria-valuetext={asr.phase === 'decoding' ? '正在解码' : '正在准备'}>
                 <span />
               </div>
               <button type="button" className="npr-btn" onClick={() => onCancelTranscribe?.()}>停止</button>

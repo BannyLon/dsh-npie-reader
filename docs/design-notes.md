@@ -340,3 +340,23 @@
   守卫：`test/audio-fetch.test.mjs`（代理地址只认 http、拒绝时 `AUDIO_BLOCKED`
   且消息带地址、空地址给 `AUDIO_NO_URL`、1 GB 上限是常量）。真机验证：
   `node -e` 实下 156.8 MB 全程无 RST。
+
+- **音频已经取到 42 MB，界面还在说「正在解码，几秒到一分钟」—— 字节进度死在传输层**（0.93.7）。
+  现象：0.93.6 之后用户重跑识别，面板仍停在「音频已取回，正在解码（本地文件，
+  通常几秒到一分钟）」并给一条来回滚的条。而磁盘上 `<stem>.src.part` 正在长
+  （实测 22:40 时 `.part.json` 写着 `done:[0..8]`、实际占用 42.6 MB/160.6 MB、
+  5 秒内还在涨 1.7 MB），ffmpeg 一个都没起。
+  根因：宿主 `asrJobView` 已经返回 `phase` / `fetchedBytes` / `audioBytes` /
+  `fetchRate`，但 `ReaderPage` 的轮询 `setAsr` 是**手写字段映射**，只抄了
+  `done` / `total` / `segments` / `preview` ⇒ `asr.phase` 恒为 `undefined`，
+  `asr.phase === 'fetching' ? ... : ...` 永远走 else 分支。
+  ★ 这一类缺陷的形态固定：两端各写一份字段表，加字段时只改一端。编译通过、
+    类型检查（本仓无 TS）也不会报，真渲染测试同样测不出 —— 它把 props 直接灌给
+    组件，绕开了传输层。
+  修法：`ReaderPage` 两处 `setAsr`（起任务快照 + 每 1.2 秒轮询）补齐四字段；
+  `preparing` 与 `decoding` 分开措辞（前者还没请求第一个字节）；总长未知时用
+  往复条而不是固定 12% 的条。
+  守卫：`test/transcript-asr-render.test.mjs` 新增「取音频阶段的进度渲染」一组
+  （含「没有 phase 时不许冒充正在取音频」的反向对照），以及一条**源码守卫**：
+  slice 出 `transcriptionStatus(audioKey)` 之后 900 字符，断言含那四个 `now.*`
+  映射，并先断言切片内含 `done: now.done` 防切片位置失效导致空过。
