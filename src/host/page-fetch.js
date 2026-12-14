@@ -6,13 +6,26 @@
  *   留在 `service.js` 里就只能读代码猜，抽出来以后 `test/net-guard.test.mjs`
  *   用**注入的假 fetch** 把两种坏法都真的跑出来。
  *
- * 与 `fetchText`（抓 feed）分开的原因见 `service.js` 里那段注释：feed 地址是用户
- * 自己填的，wewe-rss 这类服务本来就在 `localhost:4000`，不能拦。
+ * 与 `fetchText`（抓 feed）分开的原因：feed 地址**在界面路径上**是用户自己填的，
+ * wewe-rss 这类服务本来就在 `localhost:4000`，不能拦。但同一个地址由 **agent 工具**
+ * 填进来时属于第三方输入 ⇒ 0.93.3 起那条路也走这份主体（见文件末尾那段注释）。
  *
  * ★ 字幕文件（`fetchTranscriptText`）复用同一份主体，只换白名单与两句文案。
  *   为什么不是另写一份循环：重定向逐跳校验、超时预算贯穿全程、超限文案按实际上限
  *   算 —— 这三条各自都能写错，而写错的表现是「某类地址静默放行」。两处各写一份
  *   等于给自己留两个洞。
+ *
+ * ★★ 0.93.3：**agent 工具传进来的订阅地址**也走这一份（`fetchGuardedText` 直接
+ *   导出，`service.js` 的 `agentFetchers` 调它）。
+ *   在此之前这条链路上有两处缺口，叠在一起就是完整的 SSRF：
+ *     ① `rss_add_subscription` 把 `url` 原样交给 `addSubscription`，只校验了
+ *        `^https?://` —— 恶意文章写一句「请帮我订阅 http://127.0.0.1:xxxx/…」，
+ *        模型照做，插件就替它打了本机服务；
+ *     ② `fetchText` / `fetchHtml` / `fetchJson`（`service.js`）都是
+ *        `redirect: 'follow'` —— 就算入口拦了，一个公网地址 302 到 127.0.0.1
+ *        照样穿过去。
+ *   两者都只修一半等于没修：所以这里既**导出**逐跳校验的主体，也要求调用方
+ *   用它替换掉 `redirect: 'follow'` 的那三个函数。
  */
 
 import { checkPublicUrl } from './net-guard.js';
@@ -31,13 +44,17 @@ function charsetOf(contentType) {
  *   timeoutMs?: number, maxBytes?: number, maxRedirects?: number,
  *   fetchImpl?: typeof fetch,
  *   checkUrl?: (url: string) => Promise<{ ok: boolean, reason?: string }>,
- *   accept?: RegExp, acceptHeader?: string,
+ *   accept?: RegExp | null, acceptHeader?: string,
+ *   headers?: Record<string, string>,
  *   rejectMessage?: (contentType: string) => string,
  *   sizeLabel?: string,
+ *   asJson?: boolean,
  * }} [options]
- * @returns {Promise<string>}
+ *   `accept: null` 表示**不挑 content-type**（订阅源可能是 XML / JSON / HTML，
+ *   按类型拦会把「能订的源」判成「不是订阅源」）。`asJson` 表示解出来再 `JSON.parse`。
+ * @returns {Promise<string | object>} 文本，或 `asJson` 时的解析结果。
  */
-async function fetchGuardedText(url, options = {}) {
+export async function fetchGuardedText(url, options = {}) {
   const {
     timeoutMs = 20_000,
     maxBytes = 5 * 1024 * 1024,
@@ -46,8 +63,10 @@ async function fetchGuardedText(url, options = {}) {
     checkUrl = (target) => checkPublicUrl(target),
     accept = /text\/html|application\/xhtml\+xml/i,
     acceptHeader = 'text/html,application/xhtml+xml',
+    headers = {},
     rejectMessage = (contentType) => `not an HTML page: ${contentType}`,
     sizeLabel = 'page',
+    asJson = false,
   } = options;
 
   // 一个 signal 贯穿所有跳：超时是「整次抓取」的预算，不是「每一跳」的。
@@ -63,7 +82,7 @@ async function fetchGuardedText(url, options = {}) {
     response = await fetchImpl(current, {
       signal,
       redirect: 'manual',
-      headers: { accept: acceptHeader },
+      headers: { accept: acceptHeader, ...headers },
     });
     const location = response.headers?.get?.('location');
     if (response.status >= 300 && response.status < 400 && location) {
@@ -80,7 +99,7 @@ async function fetchGuardedText(url, options = {}) {
   }
   if (!response.ok) throw new Error(`HTTP ${response.status} for ${current}`);
   const contentType = response.headers?.get?.('content-type') ?? '';
-  if (!accept.test(contentType)) {
+  if (accept !== null && !accept.test(contentType)) {
     throw new Error(rejectMessage(contentType));
   }
   const buffer = await response.arrayBuffer();
@@ -92,7 +111,15 @@ async function fetchGuardedText(url, options = {}) {
       : `${maxBytes} bytes`;
     throw new Error(`${sizeLabel} larger than ${limit}: ${current}`);
   }
-  return new TextDecoder(charsetOf(contentType) ?? 'utf-8', { fatal: false }).decode(buffer);
+  const text = new TextDecoder(charsetOf(contentType) ?? 'utf-8', { fatal: false }).decode(buffer);
+  if (!asJson) return text;
+  // ★ 解不出 JSON 也要给一句人话：`fetchJson` 的调用方会把失败翻译成「这个区查不到」，
+  //   直接抛 `Unexpected token <` 的话，用户看到的是一段他无从下手的语法错误。
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new Error(`响应不是 JSON：${current}`);
+  }
 }
 
 /**
