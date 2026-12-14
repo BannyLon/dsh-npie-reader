@@ -71,7 +71,7 @@ DeepSeek Harness 桌面端的阅读与记录插件。仓库是 **PUBLIC**，npm 
 ## 7. 提交、分支、合并
 
 - 不直接推 `main`。一件事开一个分支：`fix/…`、`feat/…`、`docs/…`、`chore/…`
-- 提交信息用 Conventional Commits，正文写清「为什么」
+- 提交信息用 Conventional Commits，正文写清「为什么」（标题宽度与分段见 §8）
 - PR 用 **Squash and merge**。合并后删本地分支：**判据是 PR 状态，不是 diff**。
   `gh pr view <分支> --json state,headRefOid` 为 `MERGED` 且 `headRefOid` 等于分支头 ⇒ 可删，
   用 `git branch -D`（Squash 后 `-d` 一定会拒绝，这是正常现象）。从未推送过的本地分支没有 PR，
@@ -84,12 +84,29 @@ DeepSeek Harness 桌面端的阅读与记录插件。仓库是 **PUBLIC**，npm 
     只有 PR 记录同时知道合并动作与合并时的分支头。
 - 涉及用户可见行为的改动，同步更新 README、`docs/` 和 `CHANGELOG.md`（数字要和代码一致：工具数、门禁数、CI 测试文件数）
 
-## 8. 发布
+## 8. 提交说明
+
+- **标题行要能在 GitHub 文件列表里显示完整**：算上 `type(scope): ` 前缀和合并时自动追加的 ` (#PR号)`，
+  总宽度不超过约 50（一个汉字或全角标点算 2，英文字母算 1），大约是 20 个汉字左右的正文。
+- 标题只写「改了什么」，用一个短句。不要用逗号接第二个分句。原因、根因、修法、用例都写进正文。
+- 标题和正文之间空一行。正文可以写长，GitHub 悬停和提交详情页会显示全文。
+- 写完自查：去掉前缀以后还超过 20 个汉字，就把后半句挪进正文。
+
+示例：
+
+```text
+✗ fix(security): 读文章的正文进不可信边界，不再与指令同通道
+✓ fix(security): 文章正文包进不可信边界
+
+  rss_read_article 原来把正文和指令放在同一通道……（详细说明）
+```
+
+## 9. 发布
 
 - 改 `package.json` 的 version → 改 CHANGELOG → `npm run verify` → PR 合并 → 打 tag
 - `npm pack --dry-run` 检查包里只有 `files` 白名单里的东西
 
-## 9. 绝对不要做
+## 10. 绝对不要做
 
 - 不要 `git add -A`（容易带进 `.workbuddy/`、`tmptest/`、`probe-*/`）。按文件逐个 add
 - 不要提交真实日记、订阅列表、API key、`data.json`，也不要贴到 issue 里
