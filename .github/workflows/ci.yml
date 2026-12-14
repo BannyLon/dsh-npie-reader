@@ -67,3 +67,14 @@ jobs:
       # `test/` 里，默认链不跑；本地用 `npm run verify:all` 全量跑。
       - name: 全量单测 + 持久化守卫
         run: node scripts/verify-all.mjs --only test,store-guards
+
+      # ★ 门禁失败时终端上只有日志尾部（几百条用例里的最后几条），失败点通常在几屏
+      #   之前。第一次开全量 CI 就是这么红的：TAP 报 5 条失败，尾部一点线索都没有。
+      #   把 `test/.build/verify/*.log` 传上去，红在哪一条一眼能看到。
+      - name: 失败时上传门禁日志
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verify-logs
+          path: test/.build/verify/*.log
+          retention-days: 7
