@@ -14,7 +14,7 @@
 <a href="https://github.com/BannyLon/dsh-npie-reader/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/BannyLon/dsh-npie-reader/ci.yml?style=flat-square&label=CI" alt="CI"></a>
 <img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="MIT">
 <img src="https://img.shields.io/badge/platform-macOS-lightgrey?style=flat-square" alt="macOS">
-<img src="https://img.shields.io/badge/node-18%2B-339933?style=flat-square" alt="Node 18+">
+<img src="https://img.shields.io/badge/node-24%2B-339933?style=flat-square" alt="Node 24+">
 
 [它长什么样](#它长什么样) ·
 [安装](#安装) ·
@@ -98,7 +98,7 @@
 | --- | --- |
 | **DeepSeek Harness 桌面端** | 已在 **0.3.0-rc.1** 上跑通全量测试（0.92.0 发布时的基线是 0.2.2-rc.1，之后跟到 0.2.3-alpha.4）。更低版本没实测过，遇到怪问题先升级宿主 |
 | **macOS** | 开发与测试都在 macOS。Windows / Linux **未实测**，已知差异见下 |
-| **Node.js 18 或更高** | **只有从源码安装时才需要** —— 仓库不含构建产物，得自己构建一次 |
+| **Node.js 24 或更高** | **只有从源码安装时才需要** —— 仓库不含构建产物，得自己构建一次。宿主 0.2.3-alpha.4 起跟着升到 node24，`package.json` 的 `engines` 写的是 `^24.22.3` |
 | **一个可用的模型** | 翻译、解读、「问 AI」都用 Harness 里**当前选中**的模型，插件不代付、不代理 |
 
 <details>
@@ -118,7 +118,7 @@
 
 </details>
 
-不知道有没有 Node：终端执行 `node -v`，显示 `v18.x` 以上就行。
+不知道有没有 Node：终端执行 `node -v`，显示 `v24.x` 以上就行。
 
 ---
 
@@ -510,13 +510,13 @@ Google 字幕翻译不通会自动落到模型，不影响使用。
 ```bash
 npm install
 npm run build     # lib/ 与 vendor/editor/ 不入库，发布前现建
-npm test          # 193 个测试文件
-npm run verify    # 默认 9 项门禁
+npm test          # 199 个测试文件
+npm run verify    # 默认 10 项门禁
 ```
 
-`npm run verify` 跑 **9 项默认门禁**（构建 / 单测 / 宿主契约 / 类名 / 对比度 / 菜单 /
-Esc / 划线删除 / 打包）。另有 **16 项重型门禁**：要真 Chrome 的布局与主题检查、
-会临时改写源码的变异验证、要系统权限的本机 OCR。
+`npm run verify` 跑 **10 项默认门禁**（构建 / 单测 / 宿主契约 / 类名 / 对比度 / 菜单 /
+Esc / 划线删除 / 持久化守卫 / 打包）。另有 **16 项重型门禁**：要真 Chrome 的布局与主题
+检查、会临时改写源码的变异验证、要系统权限的本机 OCR。
 
 <details>
 <summary><b>全部命令与 CI 说明</b></summary>
@@ -525,15 +525,16 @@ Esc / 划线删除 / 打包）。另有 **16 项重型门禁**：要真 Chrome �
 
 | 命令 | 做什么 |
 | --- | --- |
-| `npm run verify` | 默认 9 项门禁 |
+| `npm run verify` | 默认 10 项门禁 |
 | `npm run verify:all` | 连重型门禁一起跑（需要本机浏览器） |
 | `npm run verify:list` | 列出全部门禁与用途，不执行 |
 | `npm run contract` | 只跑宿主契约（插槽 / 锚点 / inject / 版本口径） |
 | `npm run verify:pack` | 只跑打包守卫（运行时按路径找的文件都在包里） |
-| `npm run test:fixes` | 只跑不依赖真浏览器的子集 |
+| `npm run test:fixes` | 只跑修复回归子集（不依赖真浏览器） |
 
-**CI** 在 Ubuntu + Node 22 上跑两条：**构建 + 发布包守卫**，以及**不依赖真浏览器的
-9 个测试文件**。带 Headless Chrome 的那些不在 CI 里跑，本地 `npm run verify:all` 全量跑。
+**CI** 在 Ubuntu + Node 24 上跑两条：**构建 + 发布包守卫**，以及**全量单测 + 持久化守卫**
+（走 `verify-all --only test,store-guards`，带的 TAP 验收器能挡住「一个用例都没跑也 exit 0」）。
+带 Headless Chrome 的重型门禁不在 CI 里跑，本地 `npm run verify:all` 全量跑。
 
 完整命令、守卫脚本与内部契约见 [开发](docs/development.md)。
 

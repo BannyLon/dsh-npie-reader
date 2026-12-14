@@ -7,6 +7,11 @@ on:
     branches: [main]
   workflow_dispatch:
 
+# ★ CI 只读代码，一个 push 都不发。不写 `permissions:` 时用的是仓库默认 token 权限
+#   （历史上是读写）—— 权限给多了，代价由每一个第三方 action 承担。
+permissions:
+  contents: read
+
 jobs:
   build-and-pack:
     name: 构建 + 发布包守卫
@@ -14,9 +19,12 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      # ★ 与 `engines.node` 对齐（`^24.22.3 || >=26.13.1`）。此前这里跑 22，而 22
+      #   根本不在声明支持范围内 —— CI 测的是用户装不上的版本，绿了不证明什么。
+      #   钉 24 的最新补丁（≥ 24.22.3），即「最低支持线之上最近的一档」。
       - uses: actions/setup-node@v5
         with:
-          node-version: 22
+          node-version: '24'
           cache: npm
 
       - name: 安装依赖
@@ -36,7 +44,7 @@ jobs:
 
       - uses: actions/setup-node@v5
         with:
-          node-version: 22
+          node-version: '24'
           cache: npm
 
       - name: 安装依赖
@@ -45,11 +53,17 @@ jobs:
       - name: 构建产物（部分测试直接读 lib/）
         run: npm run build
 
-      # 只跑不依赖真浏览器的套件。带 Headless Chrome 的 check-*.mjs
-      # （布局 / 主题对比度 / 菜单禁用等）需要本机浏览器，不在 CI 里跑；
-      # 本地用 `npm run verify:all` 全量跑。
-      # ★ 钉 TAP reporter：Node 22 起默认 reporter 换成 spec，输出 `ℹ tests` 而不是
-      #   `# tests`。2026-12-06 本机 Node 24 上 `npm run verify` 的 test 门禁假红
-      #   （4351 条全过却判「读不到 TAP 汇总」）就是没钉这一条。钉死后 22 / 24 一致。
-      - name: 无需浏览器的测试
-        run: node --test --test-reporter=tap test/store.test.mjs test/service.test.mjs test/tools.test.mjs test/page-progress.test.mjs test/library.test.mjs test/library-app.test.mjs test/ai-timeout.test.mjs test/settings-patch.test.mjs test/speech-pronunciation.test.mjs test/verify-gate-tap.test.mjs
+      # ★ 原来这里手写了 10 个文件。`test/` 有 199 个，跑 10 个 —— 而两次数据丢失
+      #   事故后补的守卫（`check-store-guards`、`cache-budget`）恰好都不在名单里。
+      #   手写名单的失败方式是静默的：新测试写好了，CI 不知道。
+      #
+      # ★ 为什么不走裸 `node --test`：它在「一个用例都没跑」时**也是 exit 0**
+      #   （假绿）。`verify-all` 的 test 项带 TAP 验收器，读 `# tests / # fail`
+      #   汇总行；它同时给每项挂超时，卡住会变成一条明确失败，而不是把 job 吊到
+      #   六小时。原来那行手写的 `--test-reporter=tap` 也收在这条链路里 ——
+      #   Node 22 起默认 reporter 换成 spec，不钉就会假红（2026-12-06）。
+      #
+      # 带真 Chrome 的检查是 `scripts/check-*.mjs` 那批**重型**门禁，本来就不在
+      # `test/` 里，默认链不跑；本地用 `npm run verify:all` 全量跑。
+      - name: 全量单测 + 持久化守卫
+        run: node scripts/verify-all.mjs --only test,store-guards
