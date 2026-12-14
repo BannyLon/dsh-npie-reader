@@ -313,3 +313,30 @@
   测试假数据不能照着文档造，要照着真机形态造。
   守卫：`test/book-source.test.mjs` 的假 TREE 已改成单层形态，并钉住「子目录与
   更深层的书都扫得到」「中间某层失败不吞掉整棵树」。
+- **本机识别一律失败：`ffmpeg` 退出码 196，换哪个模型都一样**。三条引擎的第一步
+  都是 `ffmpeg -i <远端 url>`（模型在第二步），而 ffmpeg 不读系统代理、且只认
+  **小写** `http_proxy`。目标托管（`media.blubrry.com`）在这台机器上既被 DNS 污染
+  （`162.125.2.6` + Facebook 段 IPv6）又被 TCP 阻断 —— 「浏览器放得出来」与
+  「识别跑不动」并不矛盾，两者走的不是同一条网络栈。
+  修法：新增 `resolveFfmpegProxy`（设置项 > 小写环境变量 > 大写环境变量 > 直连），
+  `-http_proxy` 排在 `-i` 之前传给 ffmpeg；顺手把 `slice(-300)` 改成头 80 + 尾 219，
+  并把网络类失败改写成「音频没取回来……这一步与识别模型无关」。
+  守卫：`test/asr.test.mjs`（`resolveFfmpegProxy` 的四条取值判据、`toWav` 的参数
+  形状与**位置**、`cropProcessLog` 不切头、`explainAudioFetchFailure` 不许把
+  「解码失败 / 磁盘满」说成网络问题）+ `test/reading-settings.test.mjs`
+  （代理字段的校验，以及「未知键静默丢弃」的反向对照）。
+- **取音频要 20 分钟以上，界面只有一条来回走的滚动条**。上一行修好「取不到」之后
+  暴露的下一层：ffmpeg 只会单连接顺序读远端地址。实测这一集 156.8 MB，单连接
+  80–160 KB/s ⇒ 24 分钟；解码本身只要几秒。于是「这一集要几十秒」这句文案在真正
+  要等的那一段是错的，用户据此判断为卡死。
+  修法：新增 `audio-fetch.js`，先用插件自己的抓取（`proxy-fetch.js` 走 CONNECT
+  隧道）落地成本地文件，再让 ffmpeg 解本地文件。分块 4 MB × 3 并发，断点续传，
+  逐跳 `checkPublicUrl`。实测同一集 309 秒取到 112 MB、约 370 KB/s，约 7 分钟
+  （3.3 倍）。界面改成 `43.1 MB / 156.8 MB · 约剩 5 分钟`。
+  ★ 三条参数都是被实测逼出来的：keepAlive 复用到被掐断的连接会得到
+  `ECONNRESET before secure TLS …`（池里几条一起坏，重试三次全撞同一处）；8 MB
+  分块两次都在 46 MB / 100 MB 处被掐；RST 是必然会遇上的，所以必须有
+  `.part.json` 断点续传，否则「重试」等于「从头再等 7 分钟」。
+  守卫：`test/audio-fetch.test.mjs`（代理地址只认 http、拒绝时 `AUDIO_BLOCKED`
+  且消息带地址、空地址给 `AUDIO_NO_URL`、1 GB 上限是常量）。真机验证：
+  `node -e` 实下 156.8 MB 全程无 RST。

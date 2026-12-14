@@ -358,3 +358,29 @@ describe('asrModelId', () => {
     }
   });
 });
+
+/**
+ * 取音频的代理（0.93.5）：这一项的值会原样变成 `ffmpeg -http_proxy` 的参数。
+ *
+ * ★ 反向对照：删掉 `validateSettings` 里那个分支，第一条必须红 —— 未知键是
+ *   **静默丢弃**的，症状是「设置页填了、提示保存成功、实际没生效」。
+ */
+describe('asrAudioProxy', () => {
+  it('默认空串（直连）', () => {
+    assert.equal(READING_DEFAULTS.asrAudioProxy, '');
+    assert.deepEqual(validateSettings({ asrAudioProxy: '' }), { asrAudioProxy: '' });
+  });
+
+  it('http 代理能存下来，首尾空白被去掉', () => {
+    assert.deepEqual(
+      validateSettings({ asrAudioProxy: '  http://127.0.0.1:10806  ' }),
+      { asrAudioProxy: 'http://127.0.0.1:10806' },
+    );
+  });
+
+  it('★ socks5 / https / 缺协议头 / 超长都报错，不静默退回直连', () => {
+    for (const bad of ['socks5://127.0.0.1:1080', 'https://127.0.0.1:8443', '127.0.0.1:10806', `http://${'a'.repeat(200)}`]) {
+      assert.throws(() => validateSettings({ asrAudioProxy: bad }), /代理/, bad);
+    }
+  });
+});

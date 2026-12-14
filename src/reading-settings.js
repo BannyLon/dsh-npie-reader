@@ -154,6 +154,18 @@ export const READING_DEFAULTS = {
    *   `modelId` 与 `ReaderPage` 的回退判定）。
    */
   asrModelId: '',
+  /**
+   * 取音频走的 HTTP 代理（0.93.5）：`http://host:port`，留空 = 直连。
+   *
+   * ★ 为什么识别需要一个**单独的**代理设置：三条识别路（whisper / Qwen / 云端）的
+   *   第一步都是 `ffmpeg -i <远端 url>`，而 ffmpeg **不读 macOS 系统代理**、且只认
+   *   **小写**的 `http_proxy` 环境变量（实测：只设 `HTTP_PROXY` 时它照样直连，报错
+   *   与不设逐字相同）。于是「浏览器放得出来、识别却退出码 196」这种形状必然出现
+   *   —— 2026-12-14 现场就是 `media.blubrry.com` 被污染 + 阻断，换任何模型都一样。
+   * ★ 值会原样作为 `-http_proxy` 传给 ffmpeg，所以只接受 http://（理由见校验分支）。
+   * ★ 它**不影响**朗读与正文抓取：那两条走的是宿主自己的 fetch。
+   */
+  asrAudioProxy: '',
   /** Ollama 地址。留空 = `http://127.0.0.1:11434`。 */
   ollamaBase: '',
   /** 云端识别供应商 id（见 `asr-cloud.js` 的 `CLOUD_ASR_PROVIDERS`）。 */
@@ -382,6 +394,31 @@ export function validateSettings(patch = {}) {
        *   命中 `catalog` 时才采用，否则回退到宿主给的默认模型。
        */
       if (typeof value !== 'string' || value.length > 40) throw new Error('无效的识别模型 id');
+    } else if (key === 'asrAudioProxy') {
+      /**
+       * 取音频用的代理（0.93.5）。
+       *
+       * ★ 只收 `http://`：这一串会原样作为 `ffmpeg -http_proxy` 传下去，而它只认
+       *   HTTP CONNECT 代理。放 socks5:// 进去不会立刻报「不支持」，会在 TLS 之前
+       *   静默失败，最后表现成「还是超时」—— 用户会以为代理没生效。
+       * ★ 写错**报错**、不静默退回直连：用户填代理就是因为直连不通，悄悄退回直连
+       *   等于让他回到同一个报错，还白等一次识别。
+       */
+      if (typeof value !== 'string') throw new Error('代理地址必须是字符串');
+      const trimmed = value.trim();
+      if (trimmed.length > 200) throw new Error('代理地址最长 200 字符');
+      if (trimmed !== '') {
+        let parsed;
+        try {
+          parsed = new URL(trimmed);
+        } catch {
+          throw new Error('代理地址要写成 http://127.0.0.1:7890');
+        }
+        if (parsed.protocol !== 'http:') throw new Error('代理只支持 http://（ffmpeg 的 -http_proxy 不吃 socks 与 https 代理）');
+        if (parsed.hostname === '') throw new Error('代理地址缺主机名');
+      }
+      result[key] = trimmed;
+      continue;
     } else if (key === 'asrCloudProvider') {
       if (typeof value !== 'string' || value.length > 40) throw new Error('无效的云端识别供应商');
     } else if (key === 'asrApiKey') {

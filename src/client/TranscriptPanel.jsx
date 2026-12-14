@@ -197,6 +197,30 @@ export function TranscriptPanel({
   const sizeLabel = (mb) => (mb >= 1000 ? `${(mb / 1024).toFixed(1)} GB` : `${mb} MB`);
 
   /**
+   * 取音频的进度文案（0.93.6）。
+   *
+   * ★ 速率来自后端平滑过的 `fetchRate`，不在这里用两次渲染的时间差自己算 ——
+   *   轮询间隔不稳定，自己算出来的「还剩 X 分钟」会来回跳，比不给更让人焦虑。
+   * ★ 没有速率就返回空串：宁可只说「已取 43 MB」，也不编一个剩余时间。
+   */
+  const bytesLabel = (bytes) => {
+    const value = Number(bytes ?? 0);
+    if (!Number.isFinite(value) || value <= 0) return '0 MB';
+    if (value < 1024 * 1024) return `${Math.round(value / 1024)} KB`;
+    return `${(value / 1024 / 1024).toFixed(1)} MB`;
+  };
+  const remainLabel = (job) => {
+    const total = Number(job.audioBytes ?? 0);
+    const fetched = Number(job.fetchedBytes ?? 0);
+    const rate = Number(job.fetchRate ?? 0);
+    if (total <= 0 || rate <= 0 || fetched >= total) return '';
+    const seconds = Math.round((total - fetched) / rate);
+    if (!Number.isFinite(seconds) || seconds <= 0) return '';
+    if (seconds < 90) return ` · 约剩 ${seconds} 秒`;
+    return ` · 约剩 ${Math.round(seconds / 60)} 分钟`;
+  };
+
+  /**
    * 订阅播放时间。
    *
    * ★ 依赖里放 `transcript` 而不是 `paragraphs`：`paragraphs` 每次渲染都是新数组
@@ -582,19 +606,41 @@ export function TranscriptPanel({
           )}
 
           {/*
-            ★ 「在跑但还没有片数」是**解码阶段**（整段 mp3 → 16 kHz WAV，54 分钟音频要 30 秒左右）。
-              这时写「第 0/? 片」是假的 —— 片数要解码完才知道。给一条来回走的进度条 + 一句
-              「正在解码」，用户才知道这几十秒是在干活而不是卡住。
+            0.93.6：把「还没片数」拆成**取音频**与**解码**两段。
+            ★ 为什么必须拆：一整集 3.8 小时的播客音频 156.8 MB，实测取音频要 8–26 分钟
+              （取决于并发与代理带宽），而解码本地文件只要几秒。原来两段共用一句
+              「这一集要几十秒」，于是用户在真需要等十几分钟的那一段看到了一句确定的
+              谎话 —— 他会以为卡死，然后去换模型。
+            ★ 取音频阶段给**真实字节进度 + 预计剩余**：它占整条链的绝大部分时间。
           */}
-          {asr.status === 'running' && !(asr.total > 0) && (
+          {asr.status === 'running' && !(asr.total > 0) && (asr.phase === 'fetching' ? (
             <>
-              <p className="npr-tr-hint" role="status">正在解码音频（这一集要几十秒），随后开始逐片识别…</p>
+              <p className="npr-tr-hint" role="status">
+                {asr.audioBytes > 0
+                  ? `正在取音频：${bytesLabel(asr.fetchedBytes ?? 0)} / ${bytesLabel(asr.audioBytes)}`
+                  : `正在取音频：${bytesLabel(asr.fetchedBytes ?? 0)}`}
+                {remainLabel(asr)}
+              </p>
+              <div className="npr-tr-bar" role="progressbar"
+                aria-valuemin={0} aria-valuemax={asr.audioBytes || 100}
+                aria-valuenow={asr.audioBytes > 0 ? (asr.fetchedBytes ?? 0) : 0}
+                aria-valuetext={`已取 ${bytesLabel(asr.fetchedBytes ?? 0)}`}>
+                <span style={{ width: `${asr.audioBytes > 0 ? Math.min(100, ((asr.fetchedBytes ?? 0) / asr.audioBytes) * 100) : 12}%` }} />
+              </div>
+              <p className="npr-tr-hint">
+                这一步是下载整集音频，取完才开始识别。墙外音频的瓶颈通常在这里。
+              </p>
+              <button type="button" className="npr-btn" onClick={() => onCancelTranscribe?.()}>停止</button>
+            </>
+          ) : (
+            <>
+              <p className="npr-tr-hint" role="status">音频已取回，正在解码（本地文件，通常几秒到一分钟）…</p>
               <div className="npr-tr-bar is-busy" role="progressbar" aria-valuetext="正在解码">
                 <span />
               </div>
               <button type="button" className="npr-btn" onClick={() => onCancelTranscribe?.()}>停止</button>
             </>
-          )}
+          ))}
 
           {asr.status === 'error' && (
             <p className="npr-tr-hint" role="alert">识别没完成：{asr.error}</p>

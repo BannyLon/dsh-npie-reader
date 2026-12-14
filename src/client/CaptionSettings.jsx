@@ -146,6 +146,29 @@ export function CaptionSettings({ api, settings, onChange, notify }) {
           </ul>
         ) : null}
 
+        {/*
+          取音频的网络（0.93.5）。
+          ★ 文案在 0.93.6 改过一次，原因是它**误导过用户**：输入框的占位符原本写的是
+            「http://127.0.0.1:10806（留空 = 直连）」，于是「留空就默认用 10806」成了
+            一个合理误读 —— 而实际上留空就是**不走代理**，墙外音频照样超时。
+            现在占位符带「例如」，说明里也不再出现具体端口。
+        */}
+        <div className="npr-settings-model-row">
+          <div>
+            <h4>取音频走的代理</h4>
+            <p>
+              插件不会用 macOS 的系统代理（ffmpeg 那条老路只认小写环境变量，界面里启动的进程也拿不到）。
+              托管在墙外时必须在这里填本机代理地址，否则取音频会一直超时。
+              <strong>留空 = 不走代理</strong>，只在能直连时可用。
+            </p>
+          </div>
+          <span className="npr-set-field">
+            <input aria-label="取音频用的代理" placeholder="例如 http://127.0.0.1:10806"
+              value={settings.asrAudioProxy ?? ''} spellCheck={false}
+              onChange={(event) => onChange({ asrAudioProxy: event.target.value })} />
+          </span>
+        </div>
+
         <div className="npr-settings-model-row">
           <div>
             <h4>云端识别服务商</h4>

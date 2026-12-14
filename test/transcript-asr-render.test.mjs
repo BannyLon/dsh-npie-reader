@@ -197,11 +197,41 @@ describe('没字幕时的识别入口（0.84.0 起三档引擎）', () => {
 
   it('解码阶段（还没有片数）：说「正在解码」而不是「第 0/? 片」', async () => {
     const html = await renderEmpty({ status: 'running', done: 0, total: 0, segments: 0 });
-    assert.match(html, /正在解码音频/);
+    assert.match(html, /正在解码/);
     // ★ 反向对照：写死「第 0/? 片」就是一句假话 —— 片数要解码完才知道。
     assert.doesNotMatch(html, /第 0\//);
     assert.doesNotMatch(html, /\/\?/);
     assert.match(html, /停止/);
+  });
+
+  /**
+   * 取音频阶段（0.93.6）。
+   *
+   * ★ 为什么必须与「解码」分开钉：这两段原来共用一句「这一集要几十秒」，而实测
+   *   取音频（一整集 156.8 MB）要 7–24 分钟、解码只要几秒。用户在那句文案前等了
+   *   十分钟，判断为「卡死」，然后去换模型 —— 换完还是同一句。
+   * ★ 反向对照：`phase === 'fetching'` 时**不许**出现「正在解码」，也不许把没有
+   *   上限的进度条画成确定的百分比。
+   */
+  it('取音频阶段：给字节进度与预计剩余，不说「解码」', async () => {
+    const html = await renderEmpty({
+      status: 'running', done: 0, total: 0, segments: 0,
+      phase: 'fetching', fetchedBytes: 46 * 1024 * 1024, audioBytes: 156.8 * 1024 * 1024,
+      fetchRate: 370 * 1024,
+    });
+    assert.match(html, /正在取音频/);
+    assert.match(html, /46\.0 MB \/ 156\.8 MB/);
+    assert.match(html, /约剩/);
+    assert.doesNotMatch(html, /正在解码/);
+  });
+
+  it('取音频阶段：速率不明时只说已取多少，不编一个剩余时间', async () => {
+    const html = await renderEmpty({
+      status: 'running', done: 0, total: 0, segments: 0,
+      phase: 'fetching', fetchedBytes: 2 * 1024 * 1024, audioBytes: 0, fetchRate: 0,
+    });
+    assert.match(html, /正在取音频：2\.0 MB/);
+    assert.doesNotMatch(html, /约剩/);
   });
 
   it('失败后给「再试一次」并把原因说出来', async () => {

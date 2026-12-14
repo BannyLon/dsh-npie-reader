@@ -25,7 +25,7 @@
 import { mkdir, readFile, readdir, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import { AsrError, runCapture } from './asr.js';
+import { AsrError, explainAudioFetchFailure, runCapture } from './asr.js';
 
 /**
  * 云端识别服务目录。
@@ -96,18 +96,26 @@ export function cloudProviderOf(id) {
  *   不从 0 开始时会返回一堆起点为负数的时间戳）。
  * ★ 48 kbps 单声道：语音识别不需要更高。128 kbps 的一小时音频是 55 MB，
  *   直接被 25 MB 门槛拒掉，而降到 48 kbps 后识别质量没有可见差别。
+ * ★ `proxy`（0.93.5）：与 `toWav` 同一条理由 —— 云端这条路的第一步也是
+ *   `ffmpeg -i <远端 url>`，同样绕不过 ffmpeg 自己的网络栈。
  */
-export async function sliceAudioForUpload({ ffmpeg, url, dir, secondsPer = CLOUD_SLICE_SECONDS, signal }) {
+export async function sliceAudioForUpload({ ffmpeg, url, dir, proxy = '', secondsPer = CLOUD_SLICE_SECONDS, signal }) {
   if (ffmpeg === '') throw new AsrError('云端识别也要 ffmpeg（切片用）：brew install ffmpeg', 501, 'ASR_NO_FFMPEG');
   await mkdir(dir, { recursive: true });
   const pattern = join(dir, 'part-%03d.mp3');
-  await runCapture(ffmpeg, [
-    '-nostdin', '-loglevel', 'error',
+  const args = ['-nostdin', '-loglevel', 'error'];
+  if (proxy !== '') args.push('-http_proxy', proxy);
+  args.push(
     '-i', url,
     '-vn', '-ac', '1', '-ar', '16000', '-b:a', '48k',
     '-f', 'segment', '-segment_time', String(secondsPer), '-reset_timestamps', '1',
     '-y', pattern,
-  ], { signal, timeoutMs: 30 * 60 * 1000 });
+  );
+  try {
+    await runCapture(ffmpeg, args, { signal, timeoutMs: 30 * 60 * 1000 });
+  } catch (error) {
+    throw explainAudioFetchFailure(error, { url, proxy });
+  }
   const names = (await readdir(dir)).filter((name) => /^part-\d+\.mp3$/.test(name)).sort();
   return names.map((name, index) => ({ path: join(dir, name), offsetSec: index * secondsPer }));
 }

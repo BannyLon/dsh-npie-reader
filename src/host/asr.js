@@ -427,7 +427,87 @@ export async function ensureModel({ dataDir, modelId, log = () => {}, onProgress
   return path;
 }
 
-/** 跑一个命令并收集输出；非零退出把 stderr 尾部带进错误里。 */
+/**
+ * 子进程输出压成一行，**头尾都留**（0.93.5）。
+ *
+ * ★ 原来只留 `stderr.slice(-300)`，于是这一句到了界面上变成
+ *   `onnection to tcp://media.blubrry.com:443 failed: Operation timed out`
+ *   —— 开头的 `C` 被切掉，第一眼像乱码，而「Connection」正是唯一能一眼定位到
+ *   网络层的词。头 80 字说「哪一层报的」，尾 219 字说「报了什么」。
+ */
+export function cropProcessLog(text, limit = 300) {
+  const flat = String(text ?? '').replace(/\s+/g, ' ').trim();
+  if (flat.length <= limit) return flat;
+  return `${flat.slice(0, 80)}…${flat.slice(-(limit - 81))}`;
+}
+
+/**
+ * ffmpeg 取音频该走哪个代理（0.93.5）。
+ *
+ * ★ 为什么非要有这个东西：**ffmpeg 不读 macOS 系统代理**，而且只认**小写**的
+ *   `http_proxy` / `https_proxy`。2026-12-14 本机实测（同一地址、同一台机器）：
+ *     · 只设 `HTTP_PROXY` → `Connection to tcp://media.blubrry.com:443 failed:
+ *       Operation timed out`，与完全不设代理**逐字相同**；
+ *     · 设 `http_proxy`（小写）→ 立刻改走代理，报错变成代理回的状态码。
+ *   而三条识别路的第一步都是 `ffmpeg -i <远端 url>` —— 所以「浏览器放得出来、
+ *   识别却退出码 196」这种形状，换任何模型都不会变（模型在第二步才参与）。
+ * ★ 取值顺序：设置里手填的 > 环境变量（小写优先，再大写）。环境变量这一档是给
+ *   「从终端启动、shell 里本来就有代理」的人；GUI 启动的进程拿不到 shell 变量，
+ *   那一类只能靠设置项。
+ * ★ 只收 `http://`：`-http_proxy` 是 HTTP CONNECT 代理，传 socks5:// 或 https://
+ *   进去不会立刻报「不支持」，而是在 TLS 之前静默失败，最后仍显示成「超时」。
+ */
+export function resolveFfmpegProxy({ configured = '', env = process.env } = {}) {
+  const pick = (value) => {
+    const text = String(value ?? '').trim();
+    if (text === '') return '';
+    try {
+      const url = new URL(text);
+      if (url.protocol !== 'http:' || url.hostname === '') return '';
+      return url.href.replace(/\/+$/, '');
+    } catch {
+      return '';
+    }
+  };
+  const own = pick(configured);
+  if (own !== '') return own;
+  for (const key of ['https_proxy', 'http_proxy', 'HTTPS_PROXY', 'HTTP_PROXY', 'all_proxy', 'ALL_PROXY']) {
+    const found = pick(env?.[key]);
+    if (found !== '') return found;
+  }
+  return '';
+}
+
+/**
+ * 「拉不到音频」是不是网络问题（0.93.5）。
+ *
+ * ★ 只认网络类特征：`Invalid data found`（文件本身坏了）、`No space left`（磁盘满）
+ *   同样是非零退出，把它们也改写成「网络不通」等于把用户往错方向推。
+ */
+const AUDIO_FETCH_HINT = /timed out|Connection .* failed|Could not resolve|Name or service not known|Network is unreachable|Connection refused|Server returned [45]\d\d/i;
+
+/**
+ * 把 ffmpeg 的「拉流失败」翻译成一句能行动的话（0.93.5）。
+ *
+ * ★ 为什么要显式写「与识别模型无关」：这是用户实际的第一反应 —— 去下拉里换一个
+ *   模型再点一次，然后拿到一模一样的报错。这一句把那个循环掐掉。
+ * ★ 有没有试代理也要说：设了代理仍超时，说明代理到不了；没设代理，就该去设一个
+ *   （ffmpeg 不会自己用系统代理）。
+ */
+export function explainAudioFetchFailure(error, { url = '', proxy = '' } = {}) {
+  if (!(error instanceof AsrError) || error.code !== 'ASR_SPAWN') return error;
+  if (!AUDIO_FETCH_HINT.test(error.message)) return error;
+  let host = '';
+  try { host = new URL(String(url)).host; } catch { /* 地址不合法就按原样说 */ }
+  const where = proxy === '' ? '当前直连（ffmpeg 不读系统代理）' : `已试代理 ${proxy}`;
+  return new AsrError(
+    `音频没取回来（${host === '' ? '远端地址' : host}）：${cropProcessLog(error.message, 240)}；${where}。这一步与识别模型无关`,
+    502,
+    'ASR_AUDIO_UNREACHABLE',
+  );
+}
+
+/** 跑一个命令并收集输出；非零退出把 stderr 头尾带进错误里。 */
 export function runCapture(command, args, { signal, timeoutMs = 0 } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, { stdio: ['ignore', 'pipe', 'pipe'], signal });
@@ -445,7 +525,7 @@ export function runCapture(command, args, { signal, timeoutMs = 0 } = {}) {
     child.on('close', (code) => {
       if (timer) clearTimeout(timer);
       if (code === 0) resolve({ stdout, stderr });
-      else reject(new AsrError(`${command} 退出码 ${code}：${stderr.trim().slice(-300)}`, 500, 'ASR_SPAWN'));
+      else reject(new AsrError(`${command} 退出码 ${code}：${cropProcessLog(stderr)}`, 500, 'ASR_SPAWN'));
     });
   });
 }
@@ -457,16 +537,25 @@ export function runCapture(command, args, { signal, timeoutMs = 0 } = {}) {
  *   每片都要重新握手并重新定位，5 分钟片的光是握手就占掉好几秒，24 片就是两分钟
  *   纯等待；而且 MP3 的 seek 精度靠估算，切点可能落在句子中间。
  * ★ `-nostdin` 必须有：Electron 里子进程继承 stdin，ffmpeg 会等它而卡住。
+ * ★ `proxy` 走 `-http_proxy`（0.93.5）：ffmpeg 不读系统代理、只认小写环境变量，
+ *   而这一步是墙外音频唯一的入口 —— 取值见 `resolveFfmpegProxy`。
  */
-export async function toWav({ ffmpeg, url, outPath, signal, timeoutMs = 30 * 60 * 1000 } = {}) {
+export async function toWav({ ffmpeg, url, outPath, proxy = '', signal, timeoutMs = 30 * 60 * 1000 } = {}) {
   if (ffmpeg === '') throw new AsrError('本机没有 ffmpeg，无法解码音频', 501, 'ASR_NO_FFMPEG');
   await mkdir(dirname(outPath), { recursive: true });
-  await runCapture(ffmpeg, [
-    '-nostdin', '-loglevel', 'error',
-    '-i', url,
-    '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le',
-    '-y', outPath,
-  ], { signal, timeoutMs });
+  const args = ['-nostdin', '-loglevel', 'error'];
+  /**
+   * ★ `-http_proxy` 必须排在 `-i` **前面**：它是输入协议选项，写在 `-i` 之后会被
+   *   当成输出选项**静默忽略**（ffmpeg 不报错，只是继续直连 —— 于是「填了代理还是
+   *   超时」，最难查的一种）。
+   */
+  if (proxy !== '') args.push('-http_proxy', proxy);
+  args.push('-i', url, '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', '-y', outPath);
+  try {
+    await runCapture(ffmpeg, args, { signal, timeoutMs });
+  } catch (error) {
+    throw explainAudioFetchFailure(error, { url, proxy });
+  }
   const size = await stat(outPath).catch(() => null);
   if (size === null || size.size < 1000) throw new AsrError('音频解码后是空的', 422, 'ASR_EMPTY_AUDIO');
   // 16 kHz × 2 字节/采样 = 32000 B/s（WAV 头 44 字节忽略不计）。

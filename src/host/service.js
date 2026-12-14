@@ -34,6 +34,7 @@ import {
   modelPathOf,
   probeAsr,
   recognizeSlice,
+  resolveFfmpegProxy,
   toWav,
 } from './asr.js';
 import { extractMainHtml } from './fulltext.js';
@@ -48,6 +49,7 @@ import {
   transcribeDoubao,
   transcribeOpenAiCompatible,
 } from './asr-cloud.js';
+import { AudioFetchError, downloadAudio } from './audio-fetch.js';
 import {
   OLLAMA_ASR_MODEL,
   OLLAMA_ASR_PULL_NAMES,
@@ -2742,7 +2744,82 @@ export class RssService {
       // 0.84.0：这一集走的是哪条路（qwen / whisper / cloud）。界面据此说
       // 「本机识别中」还是「云端识别中」—— 两者对「音频有没有出本机」是相反的答案。
       engine: job.engine ?? '',
+      // 0.93.6：取音频阶段（fetching / decoding / recognizing）与字节进度。
+      phase: job.phase ?? '',
+      fetchedBytes: job.fetchedBytes ?? 0,
+      audioBytes: job.audioBytes ?? 0,
+      // 平滑过的取音频速率（字节/秒）—— 界面拿它算「大概还要几分钟」。
+      fetchRate: job.fetchRate ?? 0,
     };
+  }
+
+  /**
+   * 把一集的音频**先取到本地**，返回本地路径（0.93.6）。
+   *
+   * ★ 为什么不再让 ffmpeg 直接读远端地址：它只会单连接顺序读（实测 80–160 KB/s），
+   *   一整集 3.8 小时的播客 156.8 MB 要 20 分钟以上；而且它自己跟 302，插件拿不到
+   *   重定向目标，`checkPublicUrl` 无从校验 —— 后者违反安全不变量第 2 条。
+   *   落地之后并发分块（实测 3 条约 3 倍）、逐跳校验、可重试全部成立。
+   * ★ 本地文件优先复用：上一次跑到一半失败（或用户换模型重来）时，不必再下一遍
+   *   156 MB。`downloadAudio` 见到目标文件非空就直接返回。
+   */
+  async fetchEpisodeAudio({ job, audioUrl, proxy, dirs }) {
+    const log = message => this.ctx.logger.info(message);
+    const stem = createHash('sha256').update(job.key).digest('hex').slice(0, 16);
+    const sourcePath = joinPath(dirs, `${stem}.src`);
+    job.phase = 'fetching';
+    job.fetchedBytes = 0;
+    job.sourcePath = sourcePath;
+    const startedAt = Date.now();
+    try {
+      const result = await downloadAudio({
+        url: audioUrl,
+        outPath: sourcePath,
+        proxy,
+        signal: job.abort?.signal,
+        onProgress: ({ received, total }) => {
+          /**
+           * ★ 速率算在这里而不是界面：界面每 1–2 秒轮询一次，两次采样的间隔不稳定，
+           *   算出来的「还剩 X 分钟」会来回跳。这里按每次回调（节流 250 ms）做指数
+           *   平滑，输出一个稳定的 KB/s。
+           */
+          const now = Date.now();
+          const previous = job.fetchedBytes ?? 0;
+          const dt = (now - (job.progressAt ?? now)) / 1000;
+          if (dt >= 0.4 && received > previous) {
+            const instant = (received - previous) / dt;
+            job.fetchRate = job.fetchRate > 0 ? job.fetchRate * 0.6 + instant * 0.4 : instant;
+            job.progressAt = now;
+          }
+          job.fetchedBytes = received;
+          if (total > 0) job.audioBytes = total;
+        },
+      });
+      job.phase = 'decoding';
+      log(`[识别] ${job.key} 音频就绪：${formatBytes(result.bytes)}，取用 ${Math.round((Date.now() - startedAt) / 1000)} 秒`);
+      return sourcePath;
+    } catch (error) {
+      throw this.translateAudioFetchError(error, { proxy });
+    }
+  }
+
+  /**
+   * 把取音频的失败翻译成一句能行动的话（0.93.6）。
+   *
+   * ★ 「与识别模型无关」必须写进去：用户的第一反应是去下拉里换模型再点一次，
+   *   然后拿到一模一样的报错 —— 这一句把那个循环掐掉（与 `asr.js` 的
+   *   `explainAudioFetchFailure` 同一口径，那条是给 ffmpeg 直连年代用的）。
+   */
+  translateAudioFetchError(error, { proxy = '' } = {}) {
+    if (error instanceof AsrError) return error;
+    if (error instanceof AudioFetchError) {
+      if (error.code === 'AUDIO_ABORTED') return new AsrError('已停止', 499, 'ASR_CANCELLED');
+      const hint = proxy === ''
+        ? '（现在没设代理；墙外音频多半会一直超时）'
+        : `（已试代理 ${proxy}）`;
+      return new AsrError(`${error.message}${hint}。这一步与识别模型无关。`, 502, 'ASR_AUDIO_FETCH');
+    }
+    return error;
   }
 
   /**
@@ -2796,6 +2873,19 @@ export class RssService {
       engine,
       cancel: false,
       startedAt: Date.now(),
+      /**
+       * 0.93.6：取音频的阶段与字节进度。
+       *
+       * ★ 为什么单列 `phase` 而不是复用 `total`：`total` 是**片数**，要解码完才
+       *   算得出来。而「取音频」这一集 156.8 MB 实测要 8–26 分钟（单连接/多连接），
+       *   是整条链上最长的一段 —— 这段没有数字，界面就只能给他一条来回走的滚动条。
+       */
+      phase: 'preparing',
+      fetchedBytes: 0,
+      audioBytes: 0,
+      // 下载要能被「停止」打断：只是置 `job.cancel` 的话，一次 156 MB 的下载会
+      // 一直跑到结束，用户看到的「停止」等于没生效。
+      abort: new AbortController(),
     };
 
     if (engine === 'cloud') {
@@ -2875,7 +2965,14 @@ export class RssService {
     const wav = joinPath(dirs, `${createHash('sha256').update(job.key).digest('hex').slice(0, 16)}.wav`);
     try {
       await mkdir(dirs, { recursive: true });
-      const seconds = await toWav({ ffmpeg, url: audioUrl, outPath: wav });
+      /**
+       * ★ 取音频的代理只在这一处读（0.93.5）：ffmpeg 不读系统代理、只认小写环境
+       *   变量，而这一步是墙外音频的唯一入口 —— 没有它必然 `退出码 196`。
+       */
+      const proxy = resolveFfmpegProxy({ configured: String(this.store.data.settings.asrAudioProxy ?? '') });
+      // 0.93.6：先落地再解码。本地解码不带 `-http_proxy` —— 代理只服务于「取音频」。
+      const sourcePath = await this.fetchEpisodeAudio({ job, audioUrl, proxy, dirs });
+      const seconds = await toWav({ ffmpeg, url: sourcePath, outPath: wav });
       const totalMs = seconds * 1000;
       job.total = Math.max(1, Math.ceil(totalMs / SLICE_MS));
       job.status = 'running';
@@ -2949,6 +3046,9 @@ export class RssService {
     } finally {
       // 两小时的 WAV 是 230 MB，不删会把插件数据目录撑爆。
       await unlink(wav).catch(() => undefined);
+      // 0.93.6：源文件成功即删（156 MB/集），失败或取消时**留着** —— 下次点「再试一次」
+      // 直接从本地解码，不再花 8–26 分钟重取一遍。
+      if (job.status === 'done' && job.sourcePath) await unlink(job.sourcePath).catch(() => undefined);
     }
   }
 
@@ -2970,7 +3070,10 @@ export class RssService {
     const sliceDir = joinPath(dirs, `${hash}-qwen`);
     try {
       await mkdir(dirs, { recursive: true });
-      const seconds = await toWav({ ffmpeg, url: audioUrl, outPath: wav });
+      // ★ 与 whisper 那条同一条理由（0.93.5）：ffmpeg 不读系统代理，墙外音频必然 196。
+      const proxy = resolveFfmpegProxy({ configured: String(this.store.data.settings.asrAudioProxy ?? '') });
+      const sourcePath = await this.fetchEpisodeAudio({ job, audioUrl, proxy, dirs });
+      const seconds = await toWav({ ffmpeg, url: sourcePath, outPath: wav });
       job.total = Math.max(1, Math.ceil(seconds / OLLAMA_SLICE_SECONDS));
       job.status = 'running';
       log(`[识别] ${job.key} 开始（Qwen3-ASR）：${Math.round(seconds / 60)} 分钟，${job.total} 片 × ${OLLAMA_SLICE_SECONDS}s`);
@@ -3011,6 +3114,7 @@ export class RssService {
       log(`[识别] ${job.key} 失败（Qwen3-ASR）：${job.error}`);
     } finally {
       await unlink(wav).catch(() => undefined);
+      if (job.status === 'done' && job.sourcePath) await unlink(job.sourcePath).catch(() => undefined);
     }
   }
 
@@ -3047,7 +3151,10 @@ export class RssService {
         job.preview = segments.slice(-12).map((cue) => cue.text);
       } else {
         log(`[识别] ${job.key} 开始（云端 ${config.providerName} / ${config.model}）：切片中`);
-        parts = await sliceAudioForUpload({ ffmpeg, url: audioUrl, dir: dirs });
+        // ★ 云端这条路的第一步也是 `ffmpeg -i <远端 url>`（0.93.5），代理同样绕不过。
+        const proxy = resolveFfmpegProxy({ configured: String(this.store.data.settings.asrAudioProxy ?? '') });
+        const sourcePath = await this.fetchEpisodeAudio({ job, audioUrl, proxy, dirs });
+        parts = await sliceAudioForUpload({ ffmpeg, url: sourcePath, dir: dirs });
         job.total = Math.max(1, parts.length);
         for (const part of parts) {
           if (job.cancel) { job.status = 'cancelled'; return; }
@@ -3085,6 +3192,7 @@ export class RssService {
       log(`[识别] ${job.key} 失败（云端）：${job.error}`);
     } finally {
       await dropSlices(parts);
+      if (job.status === 'done' && job.sourcePath) await unlink(job.sourcePath).catch(() => undefined);
     }
   }
 
@@ -3111,6 +3219,8 @@ export class RssService {
       return { key: trimmed, status: 'idle', done: 0, total: 0, segments: 0, error: '', preview: [], model: '' };
     }
     job.cancel = true;
+    // 0.93.6：同时打断正在跑的下载（`fetch`/`tls` 都会尊重这个 signal）。
+    job.abort?.abort();
     return this.asrJobView(job);
   }
 
