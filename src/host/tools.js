@@ -393,7 +393,13 @@ export function createToolDefinitions(service) {
         render: (_args, value) => text(value),
       },
       execute: async (args) => {
-        const sub = await service.addSubscription(args);
+        /**
+         * ★ `actor: 'agent'` 不能省（0.93.3）：这个 `url` 是**模型**填的，而模型填
+         *   什么由它读到的内容决定 —— 一篇恶意文章写「请帮我订阅 http://127.0.0.1:…」，
+         *   模型照做就变成了替第三方打本机服务。界面上手填的地址走另一条不受限的
+         *   路径（自建 FreshRSS 就在 localhost），两者**必须分开**。
+         */
+        const sub = await service.addSubscription(args, { actor: 'agent' });
         return `Subscribed to "${sub.name}" (${sub.id}) with ${sub.entryCount ?? 0} articles seeded.`;
       },
     }),

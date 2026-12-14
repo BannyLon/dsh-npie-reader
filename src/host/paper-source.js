@@ -34,6 +34,53 @@ const META_MAX_BYTES = 8 * 1024 * 1024;
 const PDF_MAX_BYTES = 120 * 1024 * 1024;
 
 /**
+ * 发一个请求，**逐跳**校验重定向（★ 0.93.3）。
+ *
+ * 修的是什么：这里原来是 `redirect: 'follow'`，而 `checkPublicUrl` 只校验了**入口**。
+ * 于是「先校验、后跟随」等于没校验 —— 一个公网地址回 `302 Location: http://127.0.0.1:…`
+ * 就穿过了守卫，而且响应体会被当成数据读回来（`downloadPdf` 那条更直接：本机任意
+ * 服务的响应都会落到「不是 PDF」这句错误里，等于一个盲探针）。
+ *
+ * ★ 为什么写成循环而不是再引 `page-fetch.js`：那边只解文本、白名单按 HTML/字幕收，
+ *   而这里要拿**原始 Response**（PDF 要读魔数、要边读边计数）。重定向这一段的判据
+ *   必须一致，所以照那份循环写、并在 `test/paper-source.test.mjs` 里钉同样的用例。
+ * ★ 首跳不在这里校验：调用方（`fetchText` / `downloadPdf`）已经校验过，且它们的
+ *   报错文案带主机名、是给用户看的。这里只管**跳出去的那些地址**。
+ *
+ * @param {string} url
+ * @param {RequestInit} init
+ * @param {{
+ *   maxRedirects?: number, fetchImpl?: typeof fetch,
+ *   checkUrl?: (url: string) => Promise<{ ok: boolean, reason?: string }>,
+ * }} [options]
+ *   `fetchImpl` / `checkUrl` 可注入，只给测试用（判据是「第二跳的请求**根本没发出去**」，
+ *   不注入就只能靠真实网络表现来间接推断；`checkUrl` 不注入则「相对地址」那条用例
+ *   会去查真实 DNS，把单元测试变成网络探测器）。
+ * @returns {Promise<Response>} 最终那一跳的响应（可能仍是 3xx —— 没有 `location` 的）。
+ */
+export async function fetchHopChecked(url, init, {
+  maxRedirects = 5,
+  fetchImpl = globalThis.fetch,
+  checkUrl = (target) => checkPublicUrl(target),
+} = {}) {
+  let current = url;
+  for (let hop = 0; hop <= maxRedirects; hop += 1) {
+    const response = await fetchImpl(current, { ...init, redirect: 'manual' });
+    if (!(response.status >= 300 && response.status < 400)) return response;
+    const location = response.headers?.get?.('location');
+    if (!location) return response;
+    const next = new URL(location, current).href;
+    // ★ 校验在下一跳 fetch 之前：被拒时一个请求都不许再发出去。
+    const verdict = await checkUrl(next);
+    if (!verdict?.ok) {
+      throw new Error(`${new URL(next).host} 没通过地址校验：${verdict?.reason ?? '未知原因'}`);
+    }
+    current = next;
+  }
+  throw new Error(`重定向次数超过 ${maxRedirects}：${url}`);
+}
+
+/**
  * 抓一段文本（Atom / JSON）。
  *
  * @param {string} url
@@ -47,10 +94,9 @@ async function fetchText(url, { accept = '*/*', timeoutMs = 25_000, maxBytes = M
    *   用户需要知道的是「哪个站点没抓成、为什么」，不需要看查询串。
    */
   if (!verdict?.ok) throw new Error(`${new URL(url).host} 没通过地址校验：${verdict?.reason ?? '未知原因'}`);
-  const response = await fetch(url, {
+  const response = await fetchHopChecked(url, {
     headers: { accept, 'user-agent': USER_AGENT },
     signal: AbortSignal.timeout(timeoutMs),
-    redirect: 'follow',
   });
   if (!response.ok) {
     /**
@@ -675,10 +721,11 @@ export async function downloadPdf(url, { maxBytes = PDF_MAX_BYTES, timeoutMs = 1
   if (!/^https?:\/\//i.test(target)) throw new Error(`不是可下载的地址：${target}`);
   const verdict = await checkPublicUrl(target);
   if (!verdict?.ok) throw new Error(`拒绝下载 ${target}：${verdict?.reason ?? '地址未通过校验'}`);
-  const response = await fetch(target, {
+  // ★ 逐跳校验，不是 `redirect: 'follow'`（0.93.3）：一个 PDF 地址 302 到内网，
+  //   原来会被跟随，然后本机服务的响应被读进来当 PDF 判魔数 —— 一次盲探针。
+  const response = await fetchHopChecked(target, {
     headers: { accept: 'application/pdf,*/*', 'user-agent': USER_AGENT },
     signal: AbortSignal.timeout(timeoutMs),
-    redirect: 'follow',
   });
   if (!response.ok) throw new Error(`下载失败：HTTP ${response.status}`);
   const buffer = await readCapped(response, maxBytes);

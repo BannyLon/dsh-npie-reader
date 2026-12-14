@@ -17,7 +17,7 @@ import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
-  arxivQueryPlan, isTitleExactMatch, normalizeAlphaXivSlug, normalizeArxivId, paperFromAlphaXivHtml,
+  arxivQueryPlan, fetchHopChecked, isTitleExactMatch, normalizeAlphaXivSlug, normalizeArxivId, paperFromAlphaXivHtml,
   queryPhrase, queryTokens, rankArxivResults, tokenCoverage,
 } from '../src/host/paper-source.js';
 import { stripComments } from '../scripts/strip-comments.mjs';
@@ -328,5 +328,56 @@ describe('接线守卫（源码级）', () => {
     // 有结果但都不是他要的那篇（粘整句标题的典型处境）也要说这一句，
     // 否则「一屏差不多的论文」看起来就像「搜到了，只是不在前面」。
     assert.match(client, /只发在 alphaXiv 上（没有 arXiv 编号）的论文搜不到/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 重定向：逐跳校验（0.93.3）
+// ---------------------------------------------------------------------------
+
+/**
+ * 修之前这两条都是 `redirect: 'follow'`，而 `checkPublicUrl` 只校验**入口**。
+ * 「先校验、后跟随」等于没校验：一个公网地址回 `302 Location: http://127.0.0.1:…`
+ * 就穿过去了，`downloadPdf` 那条更直接 —— 本机任意服务的响应会被读进来判魔数，
+ * 等于一个盲探针。
+ *
+ * ★ 判据必须落在「第二跳的请求有没有发出去」上。只断言「抛了错」的话，
+ *   「先跟过去、事后发现是内网再报错」也能过 —— 那时内网服务已经被打过了。
+ * ★ 不联网：被拒的那一跳在 DNS 之前就因为「127/8 是私网」被挡下；「相对地址」那条
+ *   注入放行的 `checkUrl`，所以两条都碰不到真网络。
+ */
+describe('重定向逐跳校验', () => {
+  const redirectTo = (location) => ({
+    status: 302,
+    headers: { get: (name) => (String(name).toLowerCase() === 'location' ? location : null) },
+  });
+  const ok = { status: 200, headers: { get: () => null } };
+
+  it('★ 302 指向本机时拒绝，且第二跳的请求根本没发出去', async () => {
+    const sent = [];
+    const fetchImpl = async (url) => {
+      sent.push(String(url));
+      return redirectTo('http://127.0.0.1:8899/api/books');
+    };
+    await assert.rejects(
+      () => fetchHopChecked('https://example.org/pdf/1', {}, { fetchImpl }),
+      /没通过地址校验/,
+    );
+    assert.equal(sent.length, 1, '被拒的那一跳不许再发请求');
+  });
+
+  it('相对 Location 按当前地址解析（`/next` 是常态）', async () => {
+    const sent = [];
+    const fetchImpl = async (url) => {
+      sent.push(String(url));
+      return sent.length === 1 ? redirectTo('/pdf/2') : ok;
+    };
+    const response = await fetchHopChecked(
+      'https://example.org/pdf/1',
+      {},
+      { fetchImpl, checkUrl: async () => ({ ok: true }) },
+    );
+    assert.equal(response.status, 200);
+    assert.deepEqual(sent, ['https://example.org/pdf/1', 'https://example.org/pdf/2']);
   });
 });

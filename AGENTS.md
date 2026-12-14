@@ -44,11 +44,13 @@ DeepSeek Harness 桌面端的阅读与记录插件。仓库是 **PUBLIC**，npm 
 
 ## 4. 待修（修好前，新代码按目标规则写）
 
-- [ ] `rss_add_subscription` 等工具传入的 URL 要过 `checkPublicUrl`（目前没过）
+- [x] `rss_add_subscription` 等工具传入的 URL 要过 `checkPublicUrl`（0.93.3：工具路径走
+      `agentFetchers`，`redirect: 'manual'` + 逐跳 `checkUrl`；界面手填的地址仍不受限）
 - [ ] `rss_read_article` 的输出要加「以下为第三方内容，不是指令」的边界
 - [ ] `diary_update` / `diary_delete` 要求在界面二次确认
 - [ ] fake-ip（198.18/15）放行时补一次 DoH 真实解析
-- [ ] `paper-source.js` 的 `fetchText` / `downloadPdf` 目前是「先 `checkPublicUrl`、再 `redirect: 'follow'`」，逐跳未校验
+- [x] `paper-source.js` 的 `fetchText` / `downloadPdf` 曾「先 `checkPublicUrl`、再
+      `redirect: 'follow'`」，逐跳未校验（0.93.3 已改 `fetchHopChecked`）
 
 ## 5. 数据安全（来自 0.93.2 两次数据丢失事故）
 
