@@ -110,6 +110,18 @@ DeepSeek Harness 桌面端的阅读与记录插件。仓库是 **PUBLIC**，npm 
 ## 9. 发布
 
 - 改 `package.json` 的 version → 改 CHANGELOG → `npm run verify` → PR 合并 → 打 tag
+- **打 tag 之后不必手建 Release**：`.github/workflows/release.yml` 读 CHANGELOG 里该版本
+  那一节，自动建 GitHub Release 并标为 latest。它先校验三件事（标签 = `package.json` =
+  CHANGELOG 有这一节且非空），任一条不满足就红 —— 空正文的 Release 看起来是「成功」，
+  比一条红色工作流难发现得多。
+  ★ 2026-12-14 之前全靠手建：`v0.93.7` 的标签与 npm 都发了，Releases 页却停在 0.93.4，
+    因为**没有这一步**，而不是漏了一步。补建走 Actions → Release → Run workflow（填 tag），
+    已存在会自动跳过，重复触发不算失败。
+- Release 标题 = 版本号 + 版本标题的第三段（`## 0.94.0 — 2026-12-20 — 取音频加磁盘配额`）；
+  省略第三段则标题只有版本号。**正文与 CHANGELOG 逐字相同**，不要另写一份 —— 两份必然
+  漂移，漂移之后用户看到哪一份全凭运气。
+- `npm publish` 仍是人工执行（要登录态）。**发布后 registry 可能滞后约两分钟**（PUT 返回
+  202 异步处理），别在十秒内用 `npm view` 判失败；判据看 debug 日志里的 `PUT 202`。
 - `npm pack --dry-run` 检查包里只有 `files` 白名单里的东西
 
 ## 10. 绝对不要做
