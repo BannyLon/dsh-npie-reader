@@ -360,3 +360,18 @@
   （含「没有 phase 时不许冒充正在取音频」的反向对照），以及一条**源码守卫**：
   slice 出 `transcriptionStatus(audioKey)` 之后 900 字符，断言含那四个 `now.*`
   映射，并先断言切片内含 `done: now.done` 防切片位置失效导致空过。
+
+- **适配 0.4.0-alpha.1 时关联服务键的静默兼容陷阱**（0.93.8）。
+  现象：0.4.0-alpha.1 的 11 条升级指南没有一条直接点名本插件，插槽、DOM 锚点、
+  预加载包与主题令牌在 0.4.0 宿主树上全部命中，10 项门禁全绿 —— 看起来无需改动。
+  根因：`src/client/index.jsx` 的 `ctx.inject(['remote.rss'])` 用的是旧关联服务键。
+  0.4.0 的 Cordis 把关联键从 `<parent>.<child>` 改为 `<parent>:<child>`，内嵌补丁
+  P19 会静默把 `.` 规范化成 `:`，所以当下仍能跑；该兼容将在后续破坏性发布中移除。
+  而反过来，`remote:rss` 在 0.3.x 的 cordis（`${tracker.associate}.${prop}`）上不生效，
+  因此不能单独迁移服务键。
+  修法：`ctx.inject(['remote:rss'])` 与 `engines.dsh` 下界抬到 `>=0.4.0-alpha.1`
+  成对执行；属性访问 `ctx.remote.rss` 保持点号不变。版本口径继续遵循「实测过才抬
+  下界、不写 `^`」（`scripts/check-host-contract.mjs` 的 `EXPECTED_ENGINES` 同步）。
+  守卫：`scripts/check-host-contract.mjs` 新增 1e 组，拒绝 `inject` 数组里
+  `remote. / connection. / uiSession.` 旧点号写法；`test/host-contract.test.mjs`
+  同步覆盖 0.4.0 之后的版本不被上界焊死，并断言客户端注入为冒号形式。

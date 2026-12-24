@@ -123,7 +123,11 @@ export async function apply(ctx) {
 
   // Mounting publishes the namespace; it does not grant this context access.
   // Wait in a child fiber so the provider can mount before its consumer starts.
-  ctx.inject(['remote.rss'], (child) => registerReader(child));
+  // ★ 0.4.0-alpha.1：Cordis 关联服务键从 `remote.<ns>` 改为 `remote:<ns>`，属性访问
+  //   `ctx.remote.rss` 保持不变。旧 `.` 写法在 0.4.0 靠静默兼容补丁（P19）生效，
+  //   后续破坏性发布会移除；而 `remote:rss` 在 0.3.x 不生效，所以 engines.dsh
+  //   下界必须同步抬到 >=0.4.0-alpha.1。
+  ctx.inject(['remote:rss'], (child) => registerReader(child));
 }
 
 function registerReader(ctx) {

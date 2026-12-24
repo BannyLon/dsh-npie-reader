@@ -72,17 +72,25 @@ describe('版本声明：dsh 范围必须落在宿主真的会读的那一层', 
       `宿主会拒绝本插件：${issue ? JSON.stringify(issue.requirements) : ''}（运行时 ${runtime}）`);
   });
 
-  it('范围要覆盖 alpha.4 之后的一个版本，而不是把上界焊死在这一版', async () => {
+  it('范围要覆盖 0.4.0-alpha.1 之后的版本，而不是把上界焊死在这一版', async () => {
     const evaluate = await loadEvaluator();
     if (!evaluate) {
       assert.ok(true, '未找到宿主安装树，跳过');
       return;
     }
-    for (const later of ['0.2.4', '0.3.0']) {
+    for (const later of ['0.4.0', '0.5.0']) {
       const issue = evaluate(manifest, {}, later);
       assert.equal(issue, undefined,
         `${later} 被拒了 —— 版本范围不该把后续版本挡在门外（当前 engines.dsh="${manifest.engines?.dsh}"）`);
     }
+  });
+
+  it('客户端注入的关联服务键用冒号形式（0.4.0-alpha.1 迁移）', () => {
+    const client = readFileSync(join(pluginRoot, 'src', 'client', 'index.jsx'), 'utf8');
+    assert.ok(client.includes("ctx.inject(['remote:rss']"),
+      '客户端应注入 remote:rss（0.4.0-alpha.1 的关联服务键）');
+    assert.ok(!/ctx\.inject\(\s*\[[^\]]*['"](?:remote|connection|uiSession)\./.test(client),
+      '客户端还在用旧的点号关联服务键 —— 0.4.0 只靠静默兼容生效，后续破坏性发布会移除');
   });
 
   it('范围下界必须真的挡住更早的宿主 —— 否则等于没写约束', async () => {
@@ -91,7 +99,7 @@ describe('版本声明：dsh 范围必须落在宿主真的会读的那一层', 
       assert.ok(true, '未找到宿主安装树，跳过');
       return;
     }
-    // 0.1.0 早于本插件在 alpha.4 上的实测基线，必须被拒。
+    // 0.1.0 早于本插件的实测基线，必须被拒。
     const issue = evaluate(manifest, {}, '0.1.0');
     assert.notEqual(issue, undefined,
       `0.1.0 没有被拒 —— 说明这条范围没有下界作用（当前 engines.dsh="${manifest.engines?.dsh}"）`);

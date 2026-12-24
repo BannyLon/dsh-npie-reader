@@ -105,7 +105,7 @@ node scripts/prune-catalog.mjs --apply       # 按计划裁剪内置目录（先
 2. **宿主 DOM 锚点 / CSS Module 类名片段** —— 选择器写错一个字，规则静默不生效。
 3. **`dsh.client.inject` 预加载清单** —— 包名拼错 ⇒ 某个能力时有时无。
 4. **版本声明纪律** —— `peerDependencies` 不得含 `@deepseek-ai/dsh-*`；`engines.dsh`（**顶层**，不是
-   `dsh.engines.dsh`）必须覆盖当前实测基线 `>=0.2.3-alpha.4`。
+   `dsh.engines.dsh`）必须覆盖当前实测基线 `>=0.4.0-alpha.1`。
 
    ★ 位置这件事踩过一次（2026-12-09）：范围原本写在 `dsh.engines.dsh`，而宿主只读顶层 ——
    `dsh-app-boot/lib/index.js:7990-7996`
