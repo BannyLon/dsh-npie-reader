@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.93.8 — 2026-12-24
+
+### 适配 DeepSeek Harness 桌面端 0.4.0-alpha.1
+
+0.4.0-alpha.1 的 11 条升级指南中，本插件没有用到任何被移除的 API；5 个插槽、9 个
+宿主 DOM 锚点、5 个预加载包与 19 个 `--dsw-*` 令牌在 0.4.0 宿主树上全部命中，
+10 项门禁全绿。唯一需要跟进的是 Cordis 关联服务键：0.4.0 起 `remote.<ns>` 改为
+`remote:<ns>`，属性访问 `ctx.remote.<ns>` 不变。旧写法当前靠宿主的静默兼容补丁
+（P19）生效，后续破坏性发布会移除。
+
+- `src/client/index.jsx`：`ctx.inject(['remote.rss'])` 改为 `ctx.inject(['remote:rss'])`；
+- `package.json`：`engines.dsh` 下界抬到 `>=0.4.0-alpha.1` —— 新键在 0.3.x 上不生效，
+  两项必须成对迁移；仍遵循「实测过才抬下界、不写 `^`」的口径；
+- 契约守卫与单测补关联服务键检查，版本基线同步到 README / `docs/development.md`。
+
+守卫：`scripts/check-host-contract.mjs` 拒绝 `inject` 中的旧点号关联服务键；
+`test/host-contract.test.mjs` 覆盖 0.4.0 之后版本不被上界焊死、以及客户端注入形式。
+
 ## 0.93.7 — 2026-12-14
 
 ### 修：取音频的字节进度根本没送到界面
