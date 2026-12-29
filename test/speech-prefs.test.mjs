@@ -13,7 +13,7 @@ import { describe, it } from 'node:test';
 
 import {
   SPEECH_PREFS_EVENT, SPEECH_RATE_KEY, SPEECH_VOICE_KEY,
-  activeSpeechVoiceValue, speechVoiceGroups, writeSpeechPrefs,
+  activeSpeechVoiceValue, adoptCloudVoiceIfLocal, speechVoiceGroups, writeSpeechPrefs,
 } from '../src/client/article-speech.js';
 import { SPEECH_RATES } from '../src/client/article-speech.js';
 import { CLOUD_PREFIX, LOCAL_PREFIX, MIMO_VOICES, SILICON_VOICES } from '../src/speech.js';
@@ -196,6 +196,47 @@ describe('写偏好：一把键、写失败不广播', () => {
   });
 });
 
+describe('配好 / 测通云端 Key 后自动选中默认音色', () => {
+  it('★ 当前没选过（或还是本机语音）时，配 MiMo Key 自动切到 mimo:冰糖 并广播', () => {
+    for (const initial of [{}, { [SPEECH_VOICE_KEY]: LOCAL('Tingting') }]) {
+      const storage = fakeStorage(initial);
+      const env = fakeEnv();
+      const result = adoptCloudVoiceIfLocal(storage, 'mimo', env);
+      assert.deepEqual(result, { changed: true, voice: 'mimo:冰糖' });
+      assert.equal(storage.map.get(SPEECH_VOICE_KEY), 'mimo:冰糖');
+      assert.deepEqual(env.fired, [SPEECH_PREFS_EVENT], '不广播的话设置页/阅读页还显示本机');
+    }
+  });
+
+  it('配硅基流动 Key 同样只在当前为本机语音时切到 cloud:claire', () => {
+    const storage = fakeStorage();
+    const result = adoptCloudVoiceIfLocal(storage, 'siliconflow', fakeEnv());
+    assert.deepEqual(result, { changed: true, voice: 'cloud:claire' });
+    assert.equal(storage.map.get(SPEECH_VOICE_KEY), 'cloud:claire');
+  });
+
+  it('★ 已有明确的云端 / NeuTTS 音色选择时不覆盖（配另一家 Key 不冲掉用户选择）', () => {
+    for (const existing of ['cloud:anna', 'mimo:茉莉', 'neutts:mei']) {
+      const storage = fakeStorage({ [SPEECH_VOICE_KEY]: existing });
+      const result = adoptCloudVoiceIfLocal(storage, 'mimo', fakeEnv());
+      assert.deepEqual(result, { changed: false, voice: '' });
+      assert.equal(storage.map.get(SPEECH_VOICE_KEY), existing);
+      assert.deepEqual(storage.writes, [], '没有变化就不该写盘');
+    }
+  });
+
+  it('写失败（隐私模式）返回 changed:false，不抛错', () => {
+    const broken = { getItem: () => null, setItem() { throw new Error('QuotaExceededError'); } };
+    assert.deepEqual(adoptCloudVoiceIfLocal(broken, 'mimo', fakeEnv()), { changed: false, voice: '' });
+  });
+
+  it('未知引擎不动偏好', () => {
+    const storage = fakeStorage();
+    assert.deepEqual(adoptCloudVoiceIfLocal(storage, 'system', fakeEnv()), { changed: false, voice: '' });
+    assert.deepEqual(storage.writes, []);
+  });
+});
+
 describe('★ 防回归：三处不许各写一份键名', () => {
   const files = ['SpeechSettings.jsx', 'ReaderPage.jsx', 'ebook-speech.js'];
 
@@ -228,6 +269,7 @@ describe('★ 防回归：三处不许各写一份键名', () => {
     assert.match(settings, /SPEECH_RATES\.map/);
     assert.match(settings, /previewVoice/);
     assert.match(settings, /writeSpeechPrefs\(globalThis\.localStorage, \{ rate \}\)/);
+    assert.match(settings, /adoptCloudVoiceIfLocal\(/, '设置页没有在配好/测通 Key 后把本机声音切到云端');
   });
 
   it('★ 阅读页会听偏好变更事件（设置页改完，回来下拉必须跟着变）', () => {

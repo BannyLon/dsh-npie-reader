@@ -1,5 +1,8 @@
 import { applyPronunciation } from '../speech-pronunciation.js';
-import { MIMO_VOICES, NEUTTS_VOICES, SILICON_VOICES, parseSpeechVoice, speechVoiceValue } from '../speech.js';
+import {
+  MIMO_VOICES, MIMO_VOICE_DEFAULT, NEUTTS_VOICES, SILICON_VOICES, SILICON_VOICE_DEFAULT,
+  parseSpeechVoice, speechVoiceValue,
+} from '../speech.js';
 
 /**
  * 朗读（Read aloud）的两条纯逻辑。
@@ -178,6 +181,32 @@ function periodEndsSentence(text, at) {
     if (ABBREVIATIONS.has(word.toLowerCase())) return false;
   }
   return true;
+}
+
+/**
+ * 刚配好 / 测通某家云端 Key 时，如果当前朗读声音还是**本机语音**（含从未选过），
+ * 顺手把共享偏好切到这家引擎的默认音色。
+ *
+ * ★ 为什么需要它：配 Key 与选声音是两处 UI（Key 在设置页「云端语音」组，声音下拉在
+ *   「朗读偏好」组）。用户把 Key 存好、测通以后去电子书点「听本节」，仍然听到本机
+ *   语音 —— 因为 `npr.speechVoice` 从没被写过。这不是合成坏了，而是「以为配 Key 就
+ *   自动用云端」的预期落空。
+ * ★ 只在当前引擎是 `system` 时才切：用户已明确选过硅基流动 / MiMo / NeuTTS 的某个
+ *   音色时，配另一家的 Key 不该把他的选择冲掉。
+ *
+ * @returns {{ changed: boolean, voice: string }} 切成功时 `voice` 是写入的完整偏好值。
+ */
+export function adoptCloudVoiceIfLocal(storage, engine, env = globalThis) {
+  const current = parseSpeechVoice(storage?.getItem?.(SPEECH_VOICE_KEY) ?? '');
+  if (current.engine !== 'system') return { changed: false, voice: '' };
+  const voice = engine === 'mimo'
+    ? speechVoiceValue('mimo', MIMO_VOICE_DEFAULT)
+    : engine === 'siliconflow'
+      ? speechVoiceValue('siliconflow', SILICON_VOICE_DEFAULT)
+      : '';
+  if (voice === '') return { changed: false, voice: '' };
+  if (!writeSpeechPrefs(storage, { voice }, env)) return { changed: false, voice: '' };
+  return { changed: true, voice };
 }
 
 /**

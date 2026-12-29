@@ -1,13 +1,14 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
-  MIMO_VOICE_DEFAULT, SPEECH_API_PREFIX, SILICON_PRICE_PER_KB, SILICON_VOICE_DEFAULT,
+  MIMO_VOICES, MIMO_VOICE_DEFAULT, SILICON_VOICES, SPEECH_API_PREFIX,
+  SILICON_PRICE_PER_KB, SILICON_VOICE_DEFAULT,
   isHostSpeechEngine, parseSpeechVoice,
 } from '../speech.js';
 import { fetchCloudAudio } from './speech-engine.js';
 import { PRONUNCIATION_KEY, PRONUNCIATION_RULES, isPronunciationEnabled } from '../speech-pronunciation.js';
 import {
   SPEECH_VOICE_KEY, SPEECH_RATE_KEY, SPEECH_RATES,
-  activeSpeechVoiceValue, speechVoiceGroups, writeSpeechPrefs,
+  activeSpeechVoiceValue, adoptCloudVoiceIfLocal, speechVoiceGroups, writeSpeechPrefs,
 } from './article-speech.js';
 import { readAutoNext, writeAutoNext } from './ebook-speech.js';
 
@@ -133,8 +134,17 @@ export function SpeechSettings({ notify }) {
       if (!response.ok || body?.ok !== true) throw new Error(body?.error ?? `保存失败（HTTP ${response.status}）`);
       setConfig(body);
       setDraft('');
+      const adopted = value === ''
+        ? { changed: false, voice: '' }
+        : adoptCloudVoiceIfLocal(globalThis.localStorage, 'siliconflow');
+      if (adopted.changed) setSpeechVoice(adopted.voice);
       window.dispatchEvent(new Event('npr-settings-changed'));
-      setMessage(value === '' ? '已清空 API Key' : '已保存。回阅读页打开朗读面板，声音下拉里会多出一组云端音色。');
+      const adoptedLabel = SILICON_VOICES.find((item) => item.id === SILICON_VOICE_DEFAULT)?.label ?? '';
+      setMessage(value === ''
+        ? '已清空 API Key'
+        : adopted.changed
+          ? `已保存，并把朗读声音切到「云端 · ${adoptedLabel}」——文章和电子书都会用它（可在上方「声音」里更换）。`
+          : '已保存。回阅读页打开朗读面板，声音下拉里会多出一组云端音色。');
     } catch (error) {
       setMessage(`保存失败：${error?.message ?? String(error)}`);
     } finally { setBusy(false); }
@@ -157,8 +167,17 @@ export function SpeechSettings({ notify }) {
       if (!response.ok || body?.ok !== true) throw new Error(body?.error ?? `保存失败（HTTP ${response.status}）`);
       setConfig(body);
       setMimoDraft('');
+      const adopted = value === ''
+        ? { changed: false, voice: '' }
+        : adoptCloudVoiceIfLocal(globalThis.localStorage, 'mimo');
+      if (adopted.changed) setSpeechVoice(adopted.voice);
       window.dispatchEvent(new Event('npr-settings-changed'));
-      setMimoMessage(value === '' ? '已清空小米 MiMo 的 API Key' : '已保存。声音下拉里会多出一组「小米 MiMo」音色。');
+      const adoptedLabel = MIMO_VOICES.find((item) => item.id === MIMO_VOICE_DEFAULT)?.label ?? '';
+      setMimoMessage(value === ''
+        ? '已清空小米 MiMo 的 API Key'
+        : adopted.changed
+          ? `已保存，并把朗读声音切到「小米 MiMo · ${adoptedLabel}」——文章和电子书都会用它（可在上方「声音」里更换）。`
+          : '已保存。声音下拉里会多出一组「小米 MiMo」音色。');
     } catch (error) {
       setMimoMessage(`保存失败：${error?.message ?? String(error)}`);
     } finally { setBusy(false); }
@@ -189,7 +208,12 @@ export function SpeechSettings({ notify }) {
         engine: 'mimo',
       });
       await playBlob(blob, speechRate);
-      setMimoMessage('出声了就说明 MiMo 的 Key 能用。');
+      const adopted = adoptCloudVoiceIfLocal(globalThis.localStorage, 'mimo');
+      if (adopted.changed) setSpeechVoice(adopted.voice);
+      const adoptedLabel = MIMO_VOICES.find((item) => item.id === MIMO_VOICE_DEFAULT)?.label ?? '';
+      setMimoMessage(adopted.changed
+        ? `出声了就说明 MiMo 的 Key 能用。已把朗读声音切到「小米 MiMo · ${adoptedLabel}」（文章和电子书共用，可在上方「声音」里换）。`
+        : '出声了就说明 MiMo 的 Key 能用。');
     } catch (error) {
       setMimoMessage(`试听失败：${error?.message ?? String(error)}`);
       notify?.(`MiMo 试听失败：${error?.message ?? String(error)}`, true);
@@ -212,7 +236,12 @@ export function SpeechSettings({ notify }) {
       url.value = URL.createObjectURL(blob);
       const audio = new Audio(url.value);
       await audio.play();
-      setMessage('出声了就说明 Key 能用。');
+      const adopted = adoptCloudVoiceIfLocal(globalThis.localStorage, 'siliconflow');
+      if (adopted.changed) setSpeechVoice(adopted.voice);
+      const adoptedLabel = SILICON_VOICES.find((item) => item.id === SILICON_VOICE_DEFAULT)?.label ?? '';
+      setMessage(adopted.changed
+        ? `出声了就说明 Key 能用。已把朗读声音切到「云端 · ${adoptedLabel}」（文章和电子书共用，可在上方「声音」里换）。`
+        : '出声了就说明 Key 能用。');
     } catch (error) {
       setMessage(`试听失败：${error?.message ?? String(error)}`);
       notify?.(`试听失败：${error?.message ?? String(error)}`, true);
