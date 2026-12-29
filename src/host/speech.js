@@ -20,9 +20,12 @@ import { createHash } from 'node:crypto';
 import { mkdir, readFile, readdir, stat, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
+  MIMO_ENDPOINT, MIMO_MODEL, MIMO_STYLE_PROMPT,
   NEUTTS_VOICE_DEFAULT, SILICON_ENDPOINT, SILICON_MODEL, SPEECH_CHUNK_MAX,
-  normalizeNeuttsVoice, normalizeSiliconVoice, normalizeSpeechSpeed, siliconVoiceParam, speechBytes,
+  normalizeMimoVoice, normalizeNeuttsVoice, normalizeSiliconVoice, siliconVoiceParam,
+  speechBytes, synthSpeedForEngine,
 } from '../speech.js';
+import { findFrameSync, skipId3v2 } from '../speech-export.js';
 
 /** 合成请求的超时。云端 TTS 一段 300 字通常 1–3 秒，60 秒是「明显卡死」的界线。 */
 const SYNTH_TIMEOUT_MS = 60_000;
@@ -54,9 +57,24 @@ function cacheKeyOf({ model, voice, speed, text }) {
   return createHash('sha1').update(`${model}\u0000${voice}\u0000${speed}\u0000${text}`, 'utf8').digest('hex');
 }
 
-/** 云端返回的状态码 → 用户看得懂的话 + 机器可读的 code。 */
-function describeHttpError(status, bodyText) {
-  const detail = String(bodyText ?? '').trim().slice(0, 200);
+/**
+ * 云端返回的状态码 → 用户看得懂的话 + 机器可读的 code。
+ *
+ * ★ 上游返回体里绝不能把 Key 原样带出去（安全不变量 6：凭证不进错误信息）：
+ *   万一上游把请求头回显在报错 JSON 里，先按当前请求的 Key 做一次抹除再截断。
+ */
+function describeHttpError(status, bodyText, engine = 'siliconflow', apiKey = '') {
+  let detail = String(bodyText ?? '');
+  if (apiKey !== '') detail = detail.split(apiKey).join('••••');
+  detail = detail.trim().slice(0, 200);
+  if (engine === 'mimo') {
+    if (status === 401) return new SpeechError('小米 MiMo API Key 无效或已过期。到 MiMo 开放平台重新复制一个，填进插件设置。', 'BAD_KEY', 401);
+    if (status === 402) return new SpeechError('小米 MiMo 账户余额不足（或额度不可用）。请到 MiMo 控制台查看账单。', 'NO_BALANCE', 402);
+    if (status === 403) return new SpeechError('这个 MiMo Key 没有调用权限（或未开通该模型）。', 'FORBIDDEN', 403);
+    if (status === 429) return new SpeechError('小米 MiMo 请求太频繁了，等几秒再点。', 'RATE_LIMITED', 429);
+    if (status >= 500) return new SpeechError(`小米 MiMo 服务端出错（HTTP ${status}），稍后重试。`, 'UPSTREAM', 502);
+    return new SpeechError(`小米 MiMo 合成失败（HTTP ${status}）${detail ? `：${detail}` : ''}`, 'UPSTREAM', 502);
+  }
   if (status === 401) return new SpeechError('API Key 无效或已过期。到硅基流动控制台重新复制一个，填进插件设置。', 'BAD_KEY', 401);
   if (status === 402) return new SpeechError('硅基流动账户余额不足，充值后再试。', 'NO_BALANCE', 402);
   if (status === 403) return new SpeechError('这个 Key 没有语音合成权限（多半是还没实名认证）。', 'FORBIDDEN', 403);
@@ -70,6 +88,7 @@ function describeHttpError(status, bodyText) {
  *
  * @param {{
  *   getApiKey: () => string,
+ *   getMimoApiKey?: () => string,
  *   cacheDir: string,
  *   log?: (message: string) => void,
  *   fetchImpl?: typeof fetch,
@@ -80,7 +99,9 @@ function describeHttpError(status, bodyText) {
  *   ★ `neutts` 是可选的本机合成器（0.94.0）：两种引擎共用同一份缓存与 inflight 去重，
  *     但缓存 key 必须带引擎标识，否则「同一段话选云端 / 选本地」会互相命中对方音频。
  */
-export function createSpeechSynth({ getApiKey, cacheDir, log = () => {}, fetchImpl = globalThis.fetch, neutts = null }) {
+export function createSpeechSynth({
+  getApiKey, getMimoApiKey = () => '', cacheDir, log = () => {}, fetchImpl = globalThis.fetch, neutts = null,
+}) {
   /** 同一段文本正在合成时，第二个请求挂到同一个 Promise 上，不重复计费。 */
   const inflight = new Map();
 
@@ -123,13 +144,19 @@ export function createSpeechSynth({ getApiKey, cacheDir, log = () => {}, fetchIm
       //   他会以为是文章本身不完整。
       throw new SpeechError(`一次最多合成 ${SPEECH_CHUNK_MAX} 字，这段有 ${text.length} 字`, 'TEXT_TOO_LONG', 400);
     }
-    const engine = request?.engine === 'neutts' ? 'neutts' : 'siliconflow';
+    // ★ 显式三分支：绝不能写成「非 neutts 就是 siliconflow」—— 那会把 MiMo 的正文
+    //   和请求错发给硅基流动，或者拿 MiMo Key 去调硅基流动。
+    const engine = request?.engine === 'neutts' ? 'neutts'
+      : request?.engine === 'mimo' ? 'mimo' : 'siliconflow';
     const voice = engine === 'neutts'
       ? normalizeNeuttsVoice(request?.voice)
-      : normalizeSiliconVoice(request?.voice);
-    const speed = normalizeSpeechSpeed(request?.speed);
+      : engine === 'mimo'
+        ? normalizeMimoVoice(request?.voice)
+        : normalizeSiliconVoice(request?.voice);
+    const speed = synthSpeedForEngine(engine, request?.speed);
+    const cacheModel = engine === 'neutts' ? 'neutts-mini-1' : engine === 'mimo' ? MIMO_MODEL : SILICON_MODEL;
     const key = cacheKeyOf({
-      model: engine === 'neutts' ? 'neutts-mini-1' : SILICON_MODEL,
+      model: cacheModel,
       voice, speed, text,
     });
 
@@ -160,7 +187,67 @@ export function createSpeechSynth({ getApiKey, cacheDir, log = () => {}, fetchIm
         await writeCache(key, bytes);
         return bytes;
       })()
-      : (async () => {
+      : engine === 'mimo'
+        ? (async () => {
+          const apiKey = String(typeof getMimoApiKey === 'function' ? getMimoApiKey() : '').trim();
+          if (apiKey.length === 0) {
+            throw new SpeechError('还没填小米 MiMo 的 API Key。到「设置 → 朗读 → 云端语音」里填一个。', 'NO_KEY', 400);
+          }
+          let response;
+          try {
+            response = await fetchImpl(MIMO_ENDPOINT, {
+              method: 'POST',
+              // ★ 写死官方端点 + 不跟重定向：即便上游返回 302，也绝不带着 Key 跟到别的域。
+              redirect: 'manual',
+              signal: AbortSignal.timeout(SYNTH_TIMEOUT_MS),
+              headers: {
+                // 官方文档写 `api-key` 头，OpenAI SDK 示例走 `Authorization: Bearer`；两个都带兼容两种网关。
+                'api-key': apiKey,
+                authorization: `Bearer ${apiKey}`,
+                'content-type': 'application/json',
+                accept: 'application/json',
+              },
+              body: JSON.stringify({
+                model: MIMO_MODEL,
+                messages: [
+                  { role: 'user', content: MIMO_STYLE_PROMPT },
+                  { role: 'assistant', content: text },
+                ],
+                audio: { format: 'mp3', voice },
+                stream: false,
+              }),
+            });
+          } catch (error) {
+            if (error?.name === 'TimeoutError' || error?.name === 'AbortError') {
+              throw new SpeechError(`合成超时（${SYNTH_TIMEOUT_MS / 1000} 秒没有响应）`, 'TIMEOUT', 504);
+            }
+            throw new SpeechError(`连不上 api.xiaomimimo.com：${error?.message ?? error}`, 'NETWORK', 502);
+          }
+          if (!response.ok) {
+            let bodyText = '';
+            try { bodyText = await response.text(); } catch { bodyText = ''; }
+            throw describeHttpError(response.status, bodyText, 'mimo', apiKey);
+          }
+          const rawBody = await response.text();
+          let payload = null;
+          try { payload = JSON.parse(rawBody); } catch { payload = null; }
+          const audioData = payload?.choices?.[0]?.message?.audio?.data;
+          if (typeof audioData !== 'string' || audioData.trim() === '') {
+            throw new SpeechError('小米 MiMo 响应里没有音频数据', 'EMPTY_AUDIO', 502);
+          }
+          const bytes = Buffer.from(audioData, 'base64');
+          if (bytes.byteLength === 0) {
+            throw new SpeechError('小米 MiMo 返回了空音频', 'EMPTY_AUDIO', 502);
+          }
+          // ★ 落盘前确认真是 MP3：缓存文件叫 .mp3，导出靠 concatMp3 无损接帧；
+          //   如果上游回了 WAV/HTML 还写进缓存，这节音频会 90 天放不出来。
+          if (findFrameSync(bytes, skipId3v2(bytes)) < 0) {
+            throw new SpeechError('小米 MiMo 返回的不是有效的 MP3 音频', 'INVALID_AUDIO', 502);
+          }
+          await writeCache(key, bytes);
+          return bytes;
+        })()
+        : (async () => {
         const apiKey = String(getApiKey() ?? '').trim();
         if (apiKey === '') {
           throw new SpeechError('还没填硅基流动的 API Key。到「设置 → 朗读」里填一个。', 'NO_KEY', 400);
@@ -209,7 +296,11 @@ export function createSpeechSynth({ getApiKey, cacheDir, log = () => {}, fetchIm
     inflight.set(key, job);
     try {
       const bytes = await job;
-      return { bytes, mime: 'audio/mpeg', cached: false, bytesBilled: engine === 'neutts' ? 0 : speechBytes(text) };
+      // ★ bytesBilled 只在「按字节计费的引擎」报非零：硅基流动按字节收费；
+      //   本地 NeuTTS 免费，MiMo 官方当前限时免费（MIMO_PRICE_PER_KB = 0）都报 0，
+      //   让导出完成时如实报「没有产生费用」。
+      const bytesBilled = engine === 'siliconflow' ? speechBytes(text) : 0;
+      return { bytes, mime: 'audio/mpeg', cached: false, bytesBilled };
     } finally {
       inflight.delete(key);
     }

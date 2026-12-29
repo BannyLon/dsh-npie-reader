@@ -196,6 +196,7 @@ function assertSessionId(sessionId) {
 export function publicSettings(settings) {
   const copy = { ...settings };
   delete copy.speechApiKey;
+  delete copy.mimoApiKey;
   /**
    * 云端识别与朗读的 Key 都不许出宿主进程（0.84.0）。
    *
@@ -402,6 +403,7 @@ export class RssService {
      */
     this.speech = createSpeechSynth({
       getApiKey: () => this.store.data.settings.speechApiKey,
+      getMimoApiKey: () => this.store.data.settings.mimoApiKey,
       cacheDir: speechCacheDir(),
       log: message => ctx.logger.info(message),
       // ★ 本地 NeuTTS 按需懒启动：构造期绝不 spawn Python（让用户先装、后点朗读）
@@ -762,6 +764,8 @@ export class RssService {
         synth: this.speech,
         getApiKey: () => this.store.data.settings.speechApiKey,
         setApiKey: key => this.setSpeechApiKey(key),
+        getMimoApiKey: () => this.store.data.settings.mimoApiKey,
+        setMimoApiKey: key => this.setMimoApiKey(key),
         log: message => ctx.logger.info(message),
         neuttsProbe: probeNeutts,
       }).map(route => scope.webServer.register(route)));
@@ -5694,6 +5698,18 @@ export class RssService {
   async setSpeechApiKey(key) {
     await this.ready;
     this.store.data.settings.speechApiKey = String(key ?? '');
+    this.store.touch();
+    await this.store.flush();
+  }
+
+  /**
+   * 写小米 MiMo 的朗读 Key（与 `setSpeechApiKey` 同一条路径：`store.flush()` 走
+   * 临时文件 + 原子 rename，`0600`，且每日留备份）。
+   * ★ 不进 Remote `names` 列表：只准由本机信任栅栏后的 `POST /speech/config` 调用。
+   */
+  async setMimoApiKey(key) {
+    await this.ready;
+    this.store.data.settings.mimoApiKey = String(key ?? '');
     this.store.touch();
     await this.store.flush();
   }

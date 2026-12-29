@@ -16,7 +16,7 @@ import {
   activeSpeechVoiceValue, speechVoiceGroups, writeSpeechPrefs,
 } from '../src/client/article-speech.js';
 import { SPEECH_RATES } from '../src/client/article-speech.js';
-import { CLOUD_PREFIX, LOCAL_PREFIX, SILICON_VOICES } from '../src/speech.js';
+import { CLOUD_PREFIX, LOCAL_PREFIX, MIMO_VOICES, SILICON_VOICES } from '../src/speech.js';
 
 const LOCAL = (name) => `${LOCAL_PREFIX}${name}`;
 const CLOUD = (id) => `${CLOUD_PREFIX}${id}`;
@@ -76,12 +76,37 @@ describe('声音下拉：两组分开，云端在前', () => {
   it('cloud 传 null（还没问到宿主）时只给本机，不炸', () => {
     const groups = speechVoiceGroups({ voices: localVoices, cloud: null });
     assert.deepEqual(groups.remote, []);
+    assert.deepEqual(groups.mimo, []);
     assert.equal(groups.local.length, 2);
   });
 
-  it('一个中文语音都没有时三组都是空（界面上要给出说明，不是空下拉）', () => {
+  it('一个中文语音都没有时四组都是空（界面上要给出说明，不是空下拉）', () => {
     const groups = speechVoiceGroups({ voices: [{ name: 'Samantha', lang: 'en-US' }] });
-    assert.deepEqual(groups, { local: [], remote: [], neutts: [] });
+    assert.deepEqual(groups, { local: [], remote: [], neutts: [], mimo: [] });
+  });
+
+  it('没配 MiMo Key 时不列出 MiMo 音色（硅基流动的 Key 不算数）', () => {
+    const groups = speechVoiceGroups({
+      voices: localVoices,
+      cloud: { configured: true, mimo: { configured: false, voices: MIMO_VOICES } },
+    });
+    assert.deepEqual(groups.mimo, []);
+    assert.ok(groups.remote.length > 0, '前置条件：硅基流动已配 Key');
+  });
+
+  it('配了 MiMo Key 才列出四个中文音色，且 value 带 mimo: 前缀不与其他组冲突', () => {
+    const groups = speechVoiceGroups({
+      voices: localVoices,
+      cloud: { configured: false, mimo: { configured: true, voices: MIMO_VOICES } },
+    });
+    assert.equal(groups.mimo.length, MIMO_VOICES.length);
+    for (const item of groups.mimo) {
+      assert.ok(item.value.startsWith('mimo:'), item.value);
+      assert.match(item.label, / · MiMo$/);
+    }
+    const all = [...groups.local, ...groups.remote, ...groups.mimo].map(i => i.value);
+    assert.equal(new Set(all).size, all.length);
+    assert.deepEqual(groups.remote, [], '没配硅基流动 Key 时不列出硅基流动');
   });
 });
 
@@ -103,6 +128,17 @@ describe('下拉当前项', () => {
       value: CLOUD('claire'), voices: localVoices, cloud: { configured: false },
     });
     assert.equal(value, '');
+  });
+
+  it('★ 选过 MiMo 且 Key 还在 ⇒ 显示该 MiMo 音色；Key 清空 ⇒ 空串不跳本机', () => {
+    const on = activeSpeechVoiceValue({
+      value: 'mimo:茉莉', voices: localVoices, cloud: { mimo: { configured: true } },
+    });
+    assert.equal(on, 'mimo:茉莉');
+    const off = activeSpeechVoiceValue({
+      value: 'mimo:茉莉', voices: localVoices, cloud: { mimo: { configured: false } },
+    });
+    assert.equal(off, '');
   });
 
   it('★ 0.54.0 存下的裸名字按本机语音兼容（升级后不许静默失效）', () => {

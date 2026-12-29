@@ -18,7 +18,7 @@ import {
   createEbookExport, fetchExportChunk, downloadBytes, exportHint, exportLabel,
 } from '../src/client/ebook-export.js';
 import { speechChunksForReading } from '../src/client/article-speech.js';
-import { estimateSpeechCost } from '../src/speech.js';
+import { MIMO_PRICE_PER_KB, estimateSpeechCost } from '../src/speech.js';
 import { stripComments } from '../scripts/strip-comments.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -121,6 +121,27 @@ describe('A5 · 计划：按章不按本、事前报价、上限硬拦', () => {
     assert.equal(safeFileName('  a\\b:c*?d"e<f>g|h  ', 2), 'abcdefgh-第2节.mp3');
     assert.equal(safeFileName('', 0), '电子书-第1节.mp3');
     assert.equal(EXPORT_MAX_BYTES, 36 * 1024);
+  });
+
+  it('MiMo 导出：限时免费报价不报 ¥，提示按原速导出；没配 MiMo Key 指向正确设置项', () => {
+    assert.equal(MIMO_PRICE_PER_KB, 0);
+    const ok = planSpeechExport('正文。'.repeat(100), { title: '测试书', page: 3, cloudConfigured: true, engine: 'mimo' });
+    assert.equal(ok.ok, true);
+    assert.equal(ok.cost, 0);
+    const quote = exportQuote(ok);
+    assert.match(quote, /限时免费/);
+    assert.match(quote, /按原速导出/);
+    assert.doesNotMatch(quote, /¥/);
+
+    const noKey = planSpeechExport('正文', { cloudConfigured: false, engine: 'mimo' });
+    assert.equal(noKey.ok, false);
+    assert.match(noKey.error, /设置 → 朗读/);
+    assert.match(noKey.error, /MiMo/);
+
+    const tooLong = planSpeechExport('字'.repeat(500), { cloudConfigured: true, engine: 'mimo', maxBytes: 10 });
+    assert.equal(tooLong.ok, false);
+    assert.match(tooLong.error, /上限/);
+    assert.doesNotMatch(tooLong.error, /几十块钱/);
   });
 });
 

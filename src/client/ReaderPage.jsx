@@ -28,7 +28,7 @@ import {
 import { isPronunciationEnabled } from '../speech-pronunciation.js';
 import {
   SPEECH_API_PREFIX, SPEECH_CLOUD_CHUNK,
-  isHostSpeechEngine, parseSpeechVoice,
+  isHostSpeechEngine, isSpeechEngineConfigured, parseSpeechVoice,
 } from '../speech.js';
 import { createCloudPlayer, fetchCloudAudio } from './speech-engine.js';
 import { articleToMarkdown, downloadText, markdownFileName } from './article-markdown.js';
@@ -2700,7 +2700,7 @@ export function ReaderPage({ api, SessionProvider, renderSlot }) {
   const cloudDeps = () => ({
     fetchAudio: (text, options) => fetchCloudAudio(SPEECH_API_PREFIX, text, {
       ...options,
-      engine: parseSpeechVoice(speechVoiceRef.current).engine,
+      engine: options.engine ?? parseSpeechVoice(speechVoiceRef.current).engine,
     }),
   });
   const mainCloudPlayer = () => {
@@ -2737,15 +2737,15 @@ export function ReaderPage({ api, SessionProvider, renderSlot }) {
   const previewVoice = () => {
     const parsed = parseSpeechVoice(speechVoiceRef.current);
     if (isHostSpeechEngine(parsed.engine)) {
-      if (parsed.engine === 'siliconflow' && cloud?.configured !== true) {
-        notify('云端朗读还没填 API Key', true);
+      if (!isSpeechEngineConfigured(parsed.engine, cloud)) {
+        notify(parsed.engine === 'mimo'
+          ? '小米 MiMo 还没填 API Key。到「设置 → 朗读 → 云端语音」里填一个。'
+          : parsed.engine === 'neutts'
+            ? '本地 NeuTTS 还没装好，到「设置 → 朗读」看安装步骤'
+            : '云端朗读还没填 API Key', true);
         return;
       }
-      if (parsed.engine === 'neutts' && cloud?.neutts?.ready !== true) {
-        notify('本地 NeuTTS 还没装好，到「设置 → 朗读」看安装步骤', true);
-        return;
-      }
-      previewCloudPlayer().play([SPEECH_SAMPLE], { voice: parsed.voice, speed: speechRateRef.current });
+      previewCloudPlayer().play([SPEECH_SAMPLE], { voice: parsed.voice, speed: speechRateRef.current, engine: parsed.engine });
       return;
     }
     const synth = globalThis.speechSynthesis;
@@ -2802,12 +2802,12 @@ export function ReaderPage({ api, SessionProvider, renderSlot }) {
     const parsed = parseSpeechVoice(speechVoiceRef.current);
 
     if (isHostSpeechEngine(parsed.engine)) {
-      if (parsed.engine === 'siliconflow' && cloud?.configured !== true) {
-        notify('云端朗读还没填 API Key。到「设置 → 朗读」里填一个硅基流动的 Key。', true);
-        return;
-      }
-      if (parsed.engine === 'neutts' && cloud?.neutts?.ready !== true) {
-        notify('本地 NeuTTS 还没装好。到「设置 → 朗读 → 本地 NeuTTS」看安装步骤。', true);
+      if (!isSpeechEngineConfigured(parsed.engine, cloud)) {
+        notify(parsed.engine === 'mimo'
+          ? '小米 MiMo 还没填 API Key。到「设置 → 朗读 → 云端语音」里填一个。'
+          : parsed.engine === 'neutts'
+            ? '本地 NeuTTS 还没装好。到「设置 → 朗读 → 本地 NeuTTS」看安装步骤。'
+            : '云端朗读还没填 API Key。到「设置 → 朗读」里填一个硅基流动的 Key。', true);
         return;
       }
       const player = mainCloudPlayer();
@@ -2819,7 +2819,7 @@ export function ReaderPage({ api, SessionProvider, renderSlot }) {
       const chunks = speechChunksForReading(proseRef.current?.innerText ?? '', SPEECH_CLOUD_CHUNK,
         isPronunciationEnabled(localStorage));
       if (chunks.length === 0) { notify('这篇没有可朗读的正文'); return; }
-      player.play(chunks, { voice: parsed.voice, speed: speechRateRef.current });
+      player.play(chunks, { voice: parsed.voice, speed: speechRateRef.current, engine: parsed.engine });
       return;
     }
 
@@ -3319,7 +3319,7 @@ export function ReaderPage({ api, SessionProvider, renderSlot }) {
                             花谁的钱。
                           ★ 没有中文语音时**不禁用一个空下拉**：换成一行说明。 */}
                       <div className="npr-menu-row" role="group" aria-label="朗读声音">
-                        {voiceGroups.local.length > 0 || voiceGroups.remote.length > 0 || voiceGroups.neutts.length > 0 ? (
+                        {voiceGroups.local.length > 0 || voiceGroups.remote.length > 0 || voiceGroups.neutts.length > 0 || voiceGroups.mimo.length > 0 ? (
                           <>
                             <span className="npr-menu-label">朗读声音</span>
                             <div className="npr-menu-pick">
@@ -3335,6 +3335,13 @@ export function ReaderPage({ api, SessionProvider, renderSlot }) {
                                 {voiceGroups.neutts.length > 0 && (
                                   <optgroup label="本地 NeuTTS（免费 · 离线）">
                                     {voiceGroups.neutts.map((item) => (
+                                      <option key={item.value} value={item.value}>{item.label}</option>
+                                    ))}
+                                  </optgroup>
+                                )}
+                                {voiceGroups.mimo.length > 0 && (
+                                  <optgroup label="小米 MiMo（云端 · 限时免费）">
+                                    {voiceGroups.mimo.map((item) => (
                                       <option key={item.value} value={item.value}>{item.label}</option>
                                     ))}
                                   </optgroup>
@@ -3358,16 +3365,16 @@ export function ReaderPage({ api, SessionProvider, renderSlot }) {
                             </div>
                           </>
                         ) : (
-                          <span className="npr-menu-hint">这台机器没有中文语音，也还没配云端朗读。系统设置 → 辅助功能 → 朗读内容 → 系统声音 → 管理声音，下载一个中文声音；或者到「设置 → 朗读」里填一个硅基流动的 API Key。</span>
+                          <span className="npr-menu-hint">这台机器没有中文语音，也还没配云端朗读。系统设置 → 辅助功能 → 朗读内容 → 系统声音 → 管理声音，下载一个中文声音；或者到「设置 → 朗读」里填一个云端 API Key（小米 MiMo 或硅基流动）。</span>
                         )}
                       </div>
                       {/* ★ 这条说明放在**下面单独一行**，不塞进上面那个 flex 行：
                           那一行是「标签 + 控件」的固定形态，多一段长文字会把下拉挤成
                           几个像素宽（0.54.0 量过：菜单总宽 293px，下拉只剩 158px）。 */}
-                      {voiceGroups.remote.length === 0 && voiceGroups.neutts.length === 0 && voiceGroups.local.length > 0 && (
+                      {voiceGroups.remote.length === 0 && voiceGroups.mimo.length === 0 && voiceGroups.neutts.length === 0 && voiceGroups.local.length > 0 && (
                         <div className="npr-menu-row" role="note">
                           <span className="npr-menu-hint">
-                            这些是本机语音 —— 机器味就是它们给的。想换更自然的声音：设置 → 朗读 → 装本地 NeuTTS（免费离线），或填一个硅基流动 API Key（按字数计费）。
+                            这些是本机语音 —— 机器味就是它们给的。想换更自然的声音：设置 → 朗读 → 装本地 NeuTTS（免费离线），或填一个小米 MiMo API Key（限时免费）/ 硅基流动 API Key（按字数计费）。
                           </span>
                         </div>
                       )}

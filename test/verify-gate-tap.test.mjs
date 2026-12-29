@@ -88,4 +88,17 @@ describe('test 门禁的 TAP 判据', () => {
     assert.ok(source.includes('读不到 TAP 汇总'),
       '判据的文案与测试里的副本不一致');
   });
+
+  it('变异门禁也钉 TAP reporter（Node 22+ 默认 spec，不钉会抓不到失败用例名）', async () => {
+    const { readFile } = await import('node:fs/promises');
+    const { join } = await import('node:path');
+    const { fileURLToPath } = await import('node:url');
+    const root = join(fileURLToPath(new URL('.', import.meta.url)), '..');
+    const source = await readFile(join(root, 'scripts', 'verify-speech-mutants.mjs'), 'utf8');
+    assert.match(
+      source,
+      /--test',\s*'--test-reporter=tap'/,
+      'verify-speech-mutants.mjs 必须显式传 --test-reporter=tap：否则 Node 24 上 failingNames 恒为空',
+    );
+  });
 });

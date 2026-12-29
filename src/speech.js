@@ -13,16 +13,18 @@
  */
 
 /**
- * 两个引擎。
+ * 四个引擎。
  *
  * `system` = 本机 `speechSynthesis`（免费、离线、机械）；`siliconflow` = 云端
  * 神经语音（按字节计费、需要 API Key、自然）；`neutts` = 用户本机自装的
- * NeuTTS Mini 1（免费、离线、神经语音，需自行装一次 Python 包与模型）。
+ * NeuTTS Mini 1（免费、离线、神经语音，需自行装一次 Python 包与模型）；
+ * `mimo` = 小米 MiMo-V2.5-TTS（云端生成式语音，走 chat/completions，官方限时免费）。
  */
 export const SPEECH_ENGINES = {
   system: '本机语音',
   siliconflow: '硅基流动',
   neutts: '本地 NeuTTS',
+  mimo: '小米 MiMo',
 };
 
 /**
@@ -36,6 +38,7 @@ export const SPEECH_ENGINES = {
 export const LOCAL_PREFIX = 'local:';
 export const CLOUD_PREFIX = 'cloud:';
 export const NEUTTS_PREFIX = 'neutts:';
+export const MIMO_PREFIX = 'mimo:';
 
 /**
  * NeuTTS Mini 1 的中文内置音色（官方 VOICES.md 的 `wei` / `mei` / `hao`）。
@@ -63,7 +66,36 @@ export function normalizeNeuttsVoice(id) {
  * ★ 新增本地引擎时所有客户端判定都靠这一个函数，避免「听本节能播、导出 MP3 却报没配 Key」。
  */
 export function isHostSpeechEngine(engine) {
-  return engine === 'siliconflow' || engine === 'neutts';
+  return engine === 'siliconflow' || engine === 'neutts' || engine === 'mimo';
+}
+
+/**
+ * 某个宿主引擎现在能不能用（`GET /speech/config` 的返回）。
+ *
+ * ★ 为什么抽成一处：三个引擎的就绪字段各不一样（`configured` / `neutts.ready` /
+ *   `mimo.configured`）。在设置页、阅读页、电子书页各写一遍三元判断，迟早有一处
+ *   漏掉新引擎，表现是「Key 明明填了，听本节还说没填」。
+ */
+export function isSpeechEngineConfigured(engine, config) {
+  if (engine === 'siliconflow') return config?.configured === true;
+  if (engine === 'neutts') return config?.neutts?.ready === true;
+  if (engine === 'mimo') return config?.mimo?.configured === true;
+  return false;
+}
+
+/**
+ * 语速交给谁调：MiMo 接口**没有数值 `speed` 参数**（接入时核对官方 API 文档），
+ * 语速靠自然语言提示词控制，做不到 1.3× 这种精确倍速。
+ * ★ 所以 MiMo **固定按 1× 合成并缓存**，播放时用 `<audio>.playbackRate` 精确调速。
+ *   好处有二：播放倍速准确；换语速直接命中同一份缓存，不重新合成、不重复请求。
+ */
+export function speechUsesPlaybackRate(engine) {
+  return engine === 'mimo';
+}
+
+/** 真正发给合成接口的语速：走 `playbackRate` 的引擎恒按 1× 合成。 */
+export function synthSpeedForEngine(engine, speed) {
+  return speechUsesPlaybackRate(engine) ? 1 : normalizeSpeechSpeed(speed);
 }
 
 /**
@@ -107,6 +139,55 @@ export const SILICON_VOICE_DEFAULT = 'claire';
  *   所以「每千字节 0.05 元」等于「每千字 0.15 元」。按字符算会低估 3 倍。
  */
 export const SILICON_PRICE_PER_KB = 0.05;
+
+/** 小米 MiMo 的 OpenAI 兼容端点（注意是 chat/completions，不是 audio/speech）。 */
+export const MIMO_ENDPOINT = 'https://api.xiaomimimo.com/v1/chat/completions';
+
+/** 预置音色模型；voicedesign / voiceclone 首版不接（参数形态不同）。 */
+export const MIMO_MODEL = 'mimo-v2.5-tts';
+
+/**
+ * MiMo 预置中文音色（官方音色表，Voice ID 本身是中文）。
+ *
+ * ★ 不列 `mimo_default`：它在不同集群默认指向不同音色（中国集群冰糖、其他 Mia），
+ *   对中文读者来说默认音色必须确定，所以直接用 `冰糖`。
+ */
+export const MIMO_VOICES = [
+  { id: '冰糖', label: '冰糖（女声）', gender: 'female' },
+  { id: '茉莉', label: '茉莉（女声）', gender: 'female' },
+  { id: '苏打', label: '苏打（男声）', gender: 'male' },
+  { id: '白桦', label: '白桦（男声）', gender: 'male' },
+];
+
+export const MIMO_VOICE_DEFAULT = '冰糖';
+
+/**
+ * MiMo 朗读的默认风格提示（放在 `role: "user"` 的 content 里，不会被念出来）。
+ *
+ * ★ 为什么固定一句「平稳旁白 + 不改字」：MiMo 是生成式模型，不给指令时会按文本
+ *   情绪自行发挥；另外朗读链路会做**多音字同音替换**（`speech-pronunciation.js`），
+ *   必须叮嘱模型逐字照念、不要当错别字「纠正」回去。
+ */
+export const MIMO_STYLE_PROMPT = '用平静、自然、清晰的有声书旁白语气逐字朗读，语速适中，不要夸张的情绪起伏，不要改字或纠正用词。';
+
+/**
+ * MiMo TTS 当前单价（元 / 千 UTF-8 字节）。
+ *
+ * ★ 官方文档与 2026-05 调价公告均写明 MiMo-V2.5-TTS 系列「限时免费」，所以记 0。
+ *   它独立成常量（而不是复用硅基流动的单价），是为了以后官方恢复计费时只改这一处，
+ *   且 `pricePerKb` 会随 `/config` 一起下发给界面。
+ */
+export const MIMO_PRICE_PER_KB = 0;
+
+/** 合法 MiMo 音色 id 集合（含中文 id）。 */
+export function isMimoVoice(id) {
+  return MIMO_VOICES.some((voice) => voice.id === id);
+}
+
+/** 非法值落到默认音色（`冰糖`），与 `normalizeSiliconVoice` 同构。 */
+export function normalizeMimoVoice(id) {
+  return isMimoVoice(id) ? id : MIMO_VOICE_DEFAULT;
+}
 
 /** 一次请求最多送多少字。超了宿主直接拒（而不是截断后默默只念一半）。 */
 export const SPEECH_CHUNK_MAX = 1000;
@@ -162,7 +243,8 @@ export function normalizeSpeechSpeed(value) {
  */
 export function speechVoiceValue(engine, voice) {
   const prefix = engine === 'siliconflow' ? CLOUD_PREFIX
-    : engine === 'neutts' ? NEUTTS_PREFIX : LOCAL_PREFIX;
+    : engine === 'neutts' ? NEUTTS_PREFIX
+      : engine === 'mimo' ? MIMO_PREFIX : LOCAL_PREFIX;
   return `${prefix}${String(voice ?? '')}`;
 }
 
@@ -184,6 +266,9 @@ export function parseSpeechVoice(value) {
   if (raw.startsWith(NEUTTS_PREFIX)) {
     return { engine: 'neutts', voice: normalizeNeuttsVoice(raw.slice(NEUTTS_PREFIX.length)) };
   }
+  if (raw.startsWith(MIMO_PREFIX)) {
+    return { engine: 'mimo', voice: normalizeMimoVoice(raw.slice(MIMO_PREFIX.length)) };
+  }
   if (raw.startsWith(LOCAL_PREFIX)) return { engine: 'system', voice: raw.slice(LOCAL_PREFIX.length) };
   return { engine: 'system', voice: raw };
 }
@@ -204,8 +289,8 @@ export function speechBytes(text) {
  * ★ 存在的理由是**知情**：用户点「朗读」时应该知道这一下要花几分钱。按篇显示
  *   比按「每千字多少钱」有用得多 —— 后者要他自己乘。
  */
-export function estimateSpeechCost(text) {
-  return (speechBytes(text) / 1000) * SILICON_PRICE_PER_KB;
+export function estimateSpeechCost(text, pricePerKb = SILICON_PRICE_PER_KB) {
+  return (speechBytes(text) / 1000) * pricePerKb;
 }
 
 /**

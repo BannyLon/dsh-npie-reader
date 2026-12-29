@@ -1,5 +1,5 @@
 import { applyPronunciation } from '../speech-pronunciation.js';
-import { NEUTTS_VOICES, SILICON_VOICES, parseSpeechVoice, speechVoiceValue } from '../speech.js';
+import { MIMO_VOICES, NEUTTS_VOICES, SILICON_VOICES, parseSpeechVoice, speechVoiceValue } from '../speech.js';
 
 /**
  * 朗读（Read aloud）的两条纯逻辑。
@@ -343,7 +343,14 @@ export function speechVoiceGroups({ voices = [], cloud = null } = {}) {
       value: speechVoiceValue('neutts', item.id),
       label: `${item.label} · 本地 NeuTTS`,
     }));
-  return { local, remote, neutts };
+  // ★ 小米 MiMo：与硅基流动分开成组，只有 MiMo 自己的 Key 配了才列出
+  //   （不能拿硅基流动的 `configured` 当放行条件，否则没填 MiMo Key 也能选、选完报错）。
+  const mimo = (cloud?.mimo?.configured === true ? (cloud.mimo.voices ?? MIMO_VOICES) : [])
+    .map((item) => ({
+      value: speechVoiceValue('mimo', item.id),
+      label: `${item.label} · MiMo`,
+    }));
+  return { local, remote, neutts, mimo };
 }
 
 /**
@@ -361,6 +368,9 @@ export function activeSpeechVoiceValue({ value = '', voices = [], cloud = null }
   }
   if (parsed.engine === 'neutts') {
     return cloud?.neutts?.ready === true ? speechVoiceValue('neutts', parsed.voice) : '';
+  }
+  if (parsed.engine === 'mimo') {
+    return cloud?.mimo?.configured === true ? speechVoiceValue('mimo', parsed.voice) : '';
   }
   const picked = pickVoice(voices, parsed.voice)?.name ?? '';
   return picked === '' ? '' : speechVoiceValue('system', picked);

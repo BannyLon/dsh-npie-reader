@@ -112,6 +112,23 @@ describe('A1 · 这一节该怎么念（纯函数）', () => {
     assert.equal(plan.engine, 'local');
     assert.equal(plan.voice.name, 'Tingting');
   });
+
+  it('MiMo：按 mimoConfigured 判就绪（不吃硅基流动的 cloudConfigured），就绪后走宿主云端', () => {
+    const missing = ebookSpeechPlan('中文正文', {
+      voiceValue: 'mimo:苏打', cloudConfigured: true, mimoConfigured: false,
+    });
+    assert.equal(missing.voice, null);
+    assert.match(missing.error, /小米 MiMo 还没填 API Key/);
+
+    const ok = ebookSpeechPlan('中文正文。第二句。', {
+      voiceValue: 'mimo:苏打', cloudConfigured: false, mimoConfigured: true, rate: 1.3,
+    });
+    assert.equal(ok.engine, 'cloud');
+    assert.equal(ok.speechEngine, 'mimo');
+    assert.equal(ok.voice, '苏打');
+    assert.equal(ok.speed, 1.3);
+    assert.equal(ok.error, '');
+  });
 });
 
 describe('A1 · 听位：与读位分开，坏值自己兜住', () => {

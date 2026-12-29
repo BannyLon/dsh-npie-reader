@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.94.0 — 2026-12-29 — 朗读接入小米 MiMo
+
+### 新引擎：小米 MiMo-V2.5-TTS（mimo-v2.5-tts）
+
+朗读「听本节 / 导出本节」新增第三个宿主引擎：小米 MiMo。官方接口是 OpenAI 兼容的
+`POST https://api.xiaomimimo.com/v1/chat/completions`（**不是** `/v1/audio/speech`）：
+要念的正文必须放 `messages` 里 `role: assistant` 的消息中，`role: user` 放风格提示；
+音色与格式在 `audio: { format: "mp3", voice }`；响应 JSON 的
+`choices[0].message.audio.data` 是 base64 编码的 MP3。
+
+- 预置 4 个中文音色：冰糖、茉莉（女声）、苏打、白桦（男声），默认冰糖。
+  首版不接 `voicedesign` / `voiceclone`。
+- 独立 `mimoApiKey`：存在宿主设置（`0600` + 原子写 + 每日备份），`publicSettings()` 剔除、
+  `GET /speech/config` 只回掩码、不进日志和错误信息；`POST /speech/config` 用
+  `{ engine: 'mimo', apiKey }` 写入；设置页有 MiMo 的 Key 录入 / 测 Key / 清空。
+  两家 Key 绝不互串（没配 MiMo Key 时拒发，不借用硅基流动的 Key）。
+- 语速：MiMo 接口没有数值 `speed`。合成恒按 1× 并缓存，播放时用 `<audio>.playbackRate`
+  按「慢 / 正常 / 快 / 很快」精确调速；换语速命中同一份缓存、不重新合成，导出 MP3 按原速。
+- 计费：官方当前限时免费（`MIMO_PRICE_PER_KB = 0`），`bytesBilled` 报 0，导出报价和完成提示、
+  电子书按钮提示都如实写「限时免费 / 按原速导出」；以后恢复计费只改一个常量。
+- 宿主落盘前校验字节含合法 MPEG 帧，空 / 非 MP3 不入缓存；请求用 `redirect: 'manual'` 不跟 3xx。
+- 设置页与阅读页的声音下拉多一组「小米 MiMo（云端 · 限时免费）」，只有配了 MiMo Key 才列出。
+
+### 同时包含（#15）：本地 NeuTTS 与电子书续听连播
+
+本版还包含 0.93.8 之后合入的 `feat(speech): 接入本地 NeuTTS 与续听连播`：本机自装
+NeuTTS Mini 1 离线引擎、电子书听位升级为 `{ page, chunk }` 断点续听、听完自动翻页连播、
+切出窗口仅系统语音停播。该次改动已在代码与测试中，此处补记。
+
+### 修复：云端朗读变异门禁在 Node 24 上匹配不到失败用例名
+
+`scripts/verify-speech-mutants.mjs` 只认 TAP 的 `not ok N - …`，而 Node 22 起
+`node --test` 默认改用 spec reporter（本机 Node 24.22 实测），导致 20 条变异体虽都被跑红、
+却全被判「红的不是预期那条」。给子进程显式加 `--test-reporter=tap` 后恢复；
+同时新增 8 条 MiMo 反向对照（共 20 条），并在 `test/verify-gate-tap.test.mjs` 钉住这个参数。
+
 ## 0.93.8 — 2026-12-24
 
 ### 适配 DeepSeek Harness 桌面端 0.4.0-alpha.1

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
-  SPEECH_API_PREFIX, SILICON_PRICE_PER_KB, SILICON_VOICE_DEFAULT,
-  parseSpeechVoice,
+  MIMO_VOICE_DEFAULT, SPEECH_API_PREFIX, SILICON_PRICE_PER_KB, SILICON_VOICE_DEFAULT,
+  isHostSpeechEngine, parseSpeechVoice,
 } from '../speech.js';
 import { fetchCloudAudio } from './speech-engine.js';
 import { PRONUNCIATION_KEY, PRONUNCIATION_RULES, isPronunciationEnabled } from '../speech-pronunciation.js';
@@ -34,6 +34,9 @@ export function SpeechSettings({ notify }) {
   const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
+  /** 小米 MiMo 的草稿与提示单独一份：两家 Key 互不覆盖，报错也各说各的。 */
+  const [mimoDraft, setMimoDraft] = useState('');
+  const [mimoMessage, setMimoMessage] = useState('');
   /** 发音修正开关存在浏览器本地，不进宿主配置：它只影响送合成的那串文本。 */
   const [pronEnabled, setPronEnabled] = useState(() => isPronunciationEnabled(globalThis.localStorage));
   /** 电子书听完一节自动翻页并连播，默认开。 */
@@ -137,6 +140,64 @@ export function SpeechSettings({ notify }) {
     } finally { setBusy(false); }
   };
 
+  /**
+   * 写入 / 清空小米 MiMo 的 Key（`POST /speech/config` 带 `engine: 'mimo'`）。
+   * ★ 同样派发 `npr-settings-changed`：电子书「听本节」、导出和阅读页下拉都靠它重读 `/config`。
+   */
+  const writeMimo = async (value) => {
+    setBusy(true);
+    setMimoMessage('');
+    try {
+      const response = await fetch(`${SPEECH_API_PREFIX}/config`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ engine: 'mimo', apiKey: value }),
+      });
+      const body = await response.json();
+      if (!response.ok || body?.ok !== true) throw new Error(body?.error ?? `保存失败（HTTP ${response.status}）`);
+      setConfig(body);
+      setMimoDraft('');
+      window.dispatchEvent(new Event('npr-settings-changed'));
+      setMimoMessage(value === '' ? '已清空小米 MiMo 的 API Key' : '已保存。声音下拉里会多出一组「小米 MiMo」音色。');
+    } catch (error) {
+      setMimoMessage(`保存失败：${error?.message ?? String(error)}`);
+    } finally { setBusy(false); }
+  };
+
+  /** 播放一段宿主合成的音频 Blob（MiMo 的倍速由 playbackRate 决定）。 */
+  const playBlob = async (blob, rate = 1) => {
+    const url = URL.createObjectURL(blob);
+    try {
+      const audio = new Audio(url);
+      audio.playbackRate = rate;
+      await audio.play();
+    } finally {
+      // ★ 延迟释放：立刻 revoke 会把还在播的那段掐掉
+      setTimeout(() => { URL.revokeObjectURL(url); }, 30_000);
+    }
+  };
+
+  /** 测 MiMo 的 Key：真发一次 MiMo 合成，出声即通。 */
+  const previewMimo = async () => {
+    setBusy(true);
+    setMimoMessage('');
+    try {
+      const blob = await fetchCloudAudio(SPEECH_API_PREFIX, PREVIEW_SENTENCE, {
+        voice: config?.mimo?.voiceDefault ?? MIMO_VOICE_DEFAULT,
+        speed: 1,
+        signal: undefined,
+        engine: 'mimo',
+      });
+      await playBlob(blob, speechRate);
+      setMimoMessage('出声了就说明 MiMo 的 Key 能用。');
+    } catch (error) {
+      setMimoMessage(`试听失败：${error?.message ?? String(error)}`);
+      notify?.(`MiMo 试听失败：${error?.message ?? String(error)}`, true);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   /** 测 Key：真发一次合成请求，出声就说明 Key 通了。固定用云端默认音色。 */
   const preview = async () => {
     setBusy(true);
@@ -173,23 +234,20 @@ export function SpeechSettings({ notify }) {
     const parsed = parseSpeechVoice(activeVoice || speechVoice);
     setBusy(true);
     setPrefNote('');
-    if (parsed.engine === 'siliconflow' || parsed.engine === 'neutts') {
-      const url = { value: '' };
+    if (isHostSpeechEngine(parsed.engine)) {
       try {
         const blob = await fetchCloudAudio(SPEECH_API_PREFIX, PREVIEW_SENTENCE, {
           voice: parsed.voice || SILICON_VOICE_DEFAULT, speed: speechRate,
           engine: parsed.engine,
         });
-        url.value = URL.createObjectURL(blob);
-        const audio = new Audio(url.value);
-        await audio.play();
-        setPrefNote(parsed.engine === 'neutts' ? '正在用本地 NeuTTS 试听。' : '正在用云端音色试听。');
+        await playBlob(blob, parsed.engine === 'mimo' ? speechRate : 1);
+        setPrefNote(parsed.engine === 'neutts'
+          ? '正在用本地 NeuTTS 试听。'
+          : parsed.engine === 'mimo' ? '正在用小米 MiMo 试听。' : '正在用云端音色试听。');
       } catch (error) {
         setPrefNote(`试听失败：${error?.message ?? String(error)}`);
       } finally {
         setBusy(false);
-        // ★ 延迟释放：立刻 revoke 会把还在播的那段掐掉
-        setTimeout(() => { if (url.value !== '') URL.revokeObjectURL(url.value); }, 30_000);
       }
       return;
     }
@@ -215,14 +273,17 @@ export function SpeechSettings({ notify }) {
   };
 
   const configured = config?.configured === true;
+  const mimoConfigured = config?.mimo?.configured === true;
   /** 配置读到了、且没报错 —— 输入框和按钮能不能用的唯一判据。 */
   const ready = config !== null && !config?.error;
   // 单价的两个口径都由常量算出来，不在这里写死数字
   const perKChar = (SILICON_PRICE_PER_KB * 3).toFixed(2);
   const hasVoiceOptions = voiceGroups.local.length > 0
     || voiceGroups.remote.length > 0
-    || voiceGroups.neutts.length > 0;
+    || voiceGroups.neutts.length > 0
+    || voiceGroups.mimo.length > 0;
   const neuttsReady = config?.neutts?.ready === true;
+  const selectedEngine = parseSpeechVoice(activeVoice || speechVoice).engine;
 
   /* 三段，一件事一组。
      ★ 0.76.1 及以前这里是一个 `.npr-service` 灰盒：Key、状态、缓存说明、声音、语速、
@@ -294,6 +355,13 @@ export function SpeechSettings({ notify }) {
                   ))}
                 </optgroup>
               )}
+              {voiceGroups.mimo.length > 0 && (
+                <optgroup label="小米 MiMo（云端 · 限时免费）">
+                  {voiceGroups.mimo.map((item) => (
+                    <option key={item.value} value={item.value}>{item.label}</option>
+                  ))}
+                </optgroup>
+              )}
               {voiceGroups.remote.length > 0 && (
                 <optgroup label="云端 · 更自然（按字数计费）">
                   {voiceGroups.remote.map((item) => (
@@ -314,7 +382,7 @@ export function SpeechSettings({ notify }) {
         </> : (
           <p className="npr-settings-hint npr-speech-wide">
             这台机器没有中文语音，也还没装本地 NeuTTS 或配云端朗读。按上面「本地 NeuTTS」的安装步骤装一次，
-            或填一个硅基流动的 API Key；系统设置 → 辅助功能 → 朗读内容里也能下载中文声音。
+            或填一个小米 MiMo / 硅基流动的 API Key；系统设置 → 辅助功能 → 朗读内容里也能下载中文声音。
           </p>
         )}
       </div>
@@ -332,7 +400,9 @@ export function SpeechSettings({ notify }) {
         <span className="npr-speech-value">{speechRate}×</span>
       </div>
       <p className="npr-speech-meta">
-        改完立刻生效。语速不影响云端计费（按送去的文本字数算），但换语速后同一段会按新语速重新合成一次。
+        <span>{selectedEngine === 'mimo'
+          ? '改完立刻生效。小米 MiMo 按原速合成并缓存，换语速直接调整播放速度，不会重新合成。'
+          : '改完立刻生效。语速不影响云端计费（按送去的文本字数算），但换语速后同一段会按新语速重新合成一次。'}</span>
       </p>
       <div className="npr-speech-behavior">
         <div className="npr-settings-toggle-row">
@@ -360,12 +430,12 @@ export function SpeechSettings({ notify }) {
       {prefNote && <p className="npr-speech-probe" role="status">{prefNote}</p>}
     </div>
 
-    {/* ② 云端语音：可选增强，先回答「通没通」，再给输入口 */}
+    {/* ② 云端语音：两家供应商放在同一组（组数守卫只认这一层 .npr-set-group） */}
     <div className="npr-set-group">
       <p className="npr-set-group-title">
         云端语音
-        <span className={`npr-speech-state ${configured ? 'is-on' : 'is-off'}`}>
-          {config === null ? '读取中…' : configured ? '已连接' : '未配置'}
+        <span className={`npr-speech-state ${configured || mimoConfigured ? 'is-on' : 'is-off'}`}>
+          {config === null ? '读取中…' : configured || mimoConfigured ? '已连接' : '未配置'}
         </span>
       </p>
       {config?.error && (
@@ -373,6 +443,7 @@ export function SpeechSettings({ notify }) {
           读不到配置：{config.error}（宿主那条路由可能没挂上，重启 DSH 再试）
         </p>
       )}
+      <p className="npr-speech-meta"><span><strong>硅基流动</strong> · 按字数计费</span></p>
       <div className="npr-speech-keyrow">
         <span className="npr-set-field npr-speech-key">
           <input
@@ -421,6 +492,64 @@ export function SpeechSettings({ notify }) {
           所以重听和「暂停后继续」都不再花钱。
         </p>
       </details>
+
+      {/* 小米 MiMo：独立 Key、四个中文预置音色、播放端变速 */}
+      <div className="npr-speech-behavior">
+        <div className="npr-speech-engine">
+          <span className={`npr-speech-state ${mimoConfigured ? 'is-on' : 'is-off'}`}>
+            {config === null ? '小米 MiMo · 读取中…'
+              : mimoConfigured ? '小米 MiMo 已连接 · 限时免费' : '小米 MiMo 未配置'}
+          </span>
+          <span className="npr-speech-value">mimo-v2.5-tts</span>
+        </div>
+        <div className="npr-speech-keyrow">
+          <span className="npr-set-field npr-speech-key">
+            <input
+              type="password"
+              aria-label="小米 MiMo API Key"
+              placeholder={mimoConfigured ? `已保存 ${config?.mimo?.masked ?? ''}，要换就粘新 Key` : '粘贴小米 MiMo 的 API Key'}
+              value={mimoDraft}
+              autoComplete="off"
+              disabled={!ready || busy}
+              onChange={(event) => { setMimoDraft(event.target.value); setMimoMessage(''); }} />
+          </span>
+          <button type="button" className="npr-speech-save"
+            disabled={!ready || busy || mimoDraft.trim() === ''}
+            onClick={() => void writeMimo(mimoDraft.trim())}>
+            {busy ? '处理中…' : '保存'}
+          </button>
+          <button type="button" className="npr-speech-test"
+            disabled={!ready || busy || !mimoConfigured}
+            onClick={() => void previewMimo()}>
+            {busy ? '处理中…' : '测 Key'}
+          </button>
+        </div>
+        <p className="npr-speech-meta">
+          <span>{mimoConfigured
+            ? <><code>{config?.mimo?.masked}</code> · <code>{config?.mimo?.model}</code> · 限时免费</>
+            : <>只存在本机插件目录 · 冰糖 / 茉莉 / 苏打 / 白桦 四个中文音色 · 限时免费</>}</span>
+          <a className="npr-linkish" href="https://platform.xiaomimimo.com/" target="_blank" rel="noreferrer">去控制台拿 Key</a>
+          {mimoConfigured && (
+            <button type="button" className="npr-linkish is-danger" disabled={busy} onClick={() => void writeMimo('')}>清空</button>
+          )}
+        </p>
+        {mimoMessage && <p className="npr-speech-probe" role="status">{mimoMessage}</p>}
+        <details className="npr-speech-more">
+          <summary>MiMo 的语速、缓存与计费说明</summary>
+          <p>
+            Key 保存在本机插件数据目录（0600 权限），只由宿主进程读取，合成请求直接发往
+            <code>api.xiaomimimo.com</code>。音色是小米预置音色，不能在这里克隆声音。
+          </p>
+          <p>
+            MiMo 接口不支持数值倍速参数，所以插件按原速合成并缓存，播放时用音频播放器的倍速精确调速。
+            因此切换语速会直接命中已有缓存，不重复请求；导出 MP3 时按原速导出。
+          </p>
+          <p>
+            官方目前对 MiMo-V2.5-TTS 系列实行限时免费，后续如恢复计费以 MiMo 控制台公告为准。
+            默认会附带「平稳旁白、不改字」的风格指令，朗读正文时不会把提示词念出来。
+          </p>
+        </details>
+      </div>
     </div>
 
     {/* ③ 念准多音字 */}

@@ -214,7 +214,7 @@ describe('A4 · 缓存键链路：送合成的文本就是键里的 text', () =>
     // 0.94.0 起 cacheKeyOf 多带引擎标识（云端与本地 NeuTTS 不共用缓存），
     // 但 text 仍然原样进键，不做任何发音变换。
     assert.match(hostSpeechSource, /const key = cacheKeyOf\(\{[\s\S]{0,140}?text,[\s\S]{0,40}?\}\)/);
-    assert.match(hostSpeechSource, /model: engine === 'neutts' \? 'neutts-mini-1' : SILICON_MODEL/);
+    assert.match(hostSpeechSource, /const cacheModel = engine === 'neutts' \? 'neutts-mini-1' : engine === 'mimo' \? MIMO_MODEL : SILICON_MODEL/);
     assert.doesNotMatch(hostSpeechSource, /applyPronunciation/);
     assert.match(engineSource, /fetchAudio\(target\.chunks\[index\]/);
     assert.match(engineSource, /body: JSON\.stringify\(\{ text, voice, speed, engine \}\)/);

@@ -213,28 +213,31 @@ export function writeListenProgress(storage, bookId, progress) {
  *   `error !== ''` 时调用方必须把原话递给用户（**不许 `catch(() => undefined)` 吞掉**）。
  */
 export function ebookSpeechPlan(text, {
-  voiceValue = '', rate = 1, cloudConfigured = false, neuttsReady = false, voices = [],
+  voiceValue = '', rate = 1, cloudConfigured = false, neuttsReady = false, mimoConfigured = false, voices = [],
   cloudChunk = SPEECH_CLOUD_CHUNK, localChunk = 600, pronunciation = true,
 } = {}) {
   const parsed = parseSpeechVoice(voiceValue);
   const speed = normalizeSpeechSpeed(rate);
   const source = String(text ?? '');
 
-  // 走宿主 /synth 的两条引擎共用一次切块；没准备好时不许悄悄退回本机语音，
+  // 走宿主 /synth 的三条引擎共用一次切块；没准备好时不许悄悄退回本机语音，
   // 用户选的就是那个音色，换掉等于骗他。
   if (isHostSpeechEngine(parsed.engine)) {
-    const ready = parsed.engine === 'neutts' ? neuttsReady : cloudConfigured;
+    const ready = parsed.engine === 'neutts' ? neuttsReady
+      : parsed.engine === 'mimo' ? mimoConfigured : cloudConfigured;
     if (!ready) {
-      return { engine: 'cloud', voice: null, speed, chunks: [],
+      return { engine: 'cloud', speechEngine: parsed.engine, voice: null, speed, chunks: [],
         error: parsed.engine === 'neutts'
           ? '本地 NeuTTS 还没装好。到「设置 → 朗读 → 本地 NeuTTS」看安装步骤。'
-          : '云端朗读还没填 API Key。到「设置 → 朗读」里填一个硅基流动的 Key。' };
+          : parsed.engine === 'mimo'
+            ? '小米 MiMo 还没填 API Key。到「设置 → 朗读 → 云端语音」里填一个 MiMo 的 Key。'
+            : '云端朗读还没填 API Key。到「设置 → 朗读」里填一个硅基流动的 Key。' };
     }
     const chunks = speechChunksForReading(source, cloudChunk, pronunciation);
     if (chunks.length === 0) {
-      return { engine: 'cloud', voice: null, speed, chunks: [], error: '这一节没有可朗读的正文' };
+      return { engine: 'cloud', speechEngine: parsed.engine, voice: null, speed, chunks: [], error: '这一节没有可朗读的正文' };
     }
-    return { engine: 'cloud', voice: parsed.voice, speed, chunks, error: '' };
+    return { engine: 'cloud', speechEngine: parsed.engine, voice: parsed.voice, speed, chunks, error: '' };
   }
 
   // 本机路：没有中文语音就明说，绝不退回英语（中文会被英语音素念成噪音）。
@@ -247,7 +250,7 @@ export function ebookSpeechPlan(text, {
   if (chunks.length === 0) {
     return { engine: 'local', voice: null, speed, chunks: [], error: '这一节没有可朗读的正文' };
   }
-  return { engine: 'local', voice: picked, speed, chunks, error: '' };
+  return { engine: 'local', speechEngine: 'system', voice: picked, speed, chunks, error: '' };
 }
 
 /**
@@ -395,7 +398,7 @@ export function createEbookSpeech({
 
     setState('playing');
     try {
-      player.play(remaining, { voice: plan.voice, speed: plan.speed, onProgress });
+      player.play(remaining, { voice: plan.voice, speed: plan.speed, engine: plan.speechEngine, onProgress });
     } catch (error) {
       fail(error?.message ?? String(error));
     }
@@ -467,6 +470,7 @@ export function useEbookSpeech({
   const [phase, setPhase] = useState('idle');
   const [cloudConfigured, setCloudConfigured] = useState(false);
   const [neuttsReady, setNeuttsReady] = useState(false);
+  const [mimoConfigured, setMimoConfigured] = useState(false);
   const [voices, setVoices] = useState(() => globalThis.speechSynthesis?.getVoices?.() ?? []);
   const [listenProgress, setListenProgress] = useState(
     () => parseListenProgress(storage?.getItem?.(listenKey(bookId)), total, page),
@@ -485,11 +489,11 @@ export function useEbookSpeech({
   // ★ 所有会被一次性闭包捕获的值都走 ref：点击那一刻创建的控制器不该锁死旧语速 /
   //   旧音色 / 旧正文，否则「播放中改语速没反应」「翻了页还在念旧节」。
   const latest = useRef({
-    text, page, total, cloudConfigured, neuttsReady, voices, onAutoNext,
+    text, page, total, cloudConfigured, neuttsReady, mimoConfigured, voices, onAutoNext,
     autoNext: readAutoNext(storage),
   });
   latest.current = {
-    text, page, total, cloudConfigured, neuttsReady, voices, onAutoNext,
+    text, page, total, cloudConfigured, neuttsReady, mimoConfigured, voices, onAutoNext,
     autoNext: readAutoNext(storage),
   };
   const controllerRef = useRef(null);
@@ -505,11 +509,13 @@ export function useEbookSpeech({
           if (cancelled) return;
           setCloudConfigured(body?.configured === true);
           setNeuttsReady(body?.neutts?.ready === true);
+          setMimoConfigured(body?.mimo?.configured === true);
         })
         .catch(() => {
           if (cancelled) return;
           setCloudConfigured(false);
           setNeuttsReady(false);
+          setMimoConfigured(false);
         });
     };
     load();
@@ -542,7 +548,7 @@ export function useEbookSpeech({
       cloudRef.current = createCloudPlayer({
         fetchAudio: (chunk, options) => fetchCloudAudio(SPEECH_API_PREFIX, chunk, {
           ...options,
-          engine: parseSpeechVoice(storage?.getItem?.(SPEECH_VOICE_KEY) ?? '').engine,
+          engine: options.engine ?? parseSpeechVoice(storage?.getItem?.(SPEECH_VOICE_KEY) ?? '').engine,
         }),
         onState: (next) => { if (next === 'idle') controllerRef.current?.finish(); },
         onError: (error) => { controllerRef.current?.finish(); notify(error.message, true); },
@@ -557,6 +563,7 @@ export function useEbookSpeech({
         rate: readSpeechRate(storage),
         cloudConfigured: latest.current.cloudConfigured,
         neuttsReady: latest.current.neuttsReady,
+        mimoConfigured: latest.current.mimoConfigured,
         voices: latest.current.voices,
         pronunciation: isPronunciationEnabled(storage),
       }),
@@ -611,8 +618,10 @@ export function useEbookSpeech({
       next,
       storage,
       controller: controllerRef.current,
-      cloud: isHostSpeechEngine(parseSpeechVoice(storage?.getItem?.(SPEECH_VOICE_KEY) ?? '').engine)
-        && (latest.current.cloudConfigured || latest.current.neuttsReady),
+      // ★ 只有硅基流动「换语速 = 重新合成重新计费」；MiMo 恒按 1× 合成缓存、
+      //   靠 playbackRate 变速，换语速命中同一份缓存，不花第二次钱。
+      cloud: parseSpeechVoice(storage?.getItem?.(SPEECH_VOICE_KEY) ?? '').engine === 'siliconflow'
+        && latest.current.cloudConfigured,
       notify,
     });
     setSpeechRateState(result.rate);
@@ -674,12 +683,17 @@ export function useEbookSpeech({
     if (engine === 'neutts' && neuttsReady) {
       return `${verb}（本地 NeuTTS，不花钱）${at}`;
     }
+    if (engine === 'mimo') {
+      return mimoConfigured
+        ? `${verb}（小米 MiMo，限时免费）${at}`
+        : `${verb}（小米 MiMo 还没填 Key）${at}`;
+    }
     const cloud = cloudConfigured && engine === 'siliconflow';
     if (!cloud) return `${verb}（本机语音，不花钱）${at}`;
     const cost = estimateSpeechCost(text);
     const money = cost < 0.01 ? '不到 1 分钱' : `约 ¥${cost.toFixed(2)}`;
     return `${verb}（云端${money}）${at}`;
-  }, [phase, cloudConfigured, neuttsReady, text, listenPage, listenProgress, page, storage]);
+  }, [phase, cloudConfigured, neuttsReady, mimoConfigured, text, listenPage, listenProgress, page, storage]);
 
   return {
     phase, toggle, stop, sleep, sleepMinutes, listenPage, listenProgress,

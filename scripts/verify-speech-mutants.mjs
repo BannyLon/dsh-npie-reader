@@ -172,6 +172,63 @@ const MUTANTS = [
     to: '  return number;',
     expect: '语速',
   },
+  // ── 小米 MiMo 引擎（chat/completions 协议、独立 Key、播放端倍速）─────────
+  {
+    label: 'M1 publicSettings 漏剔 mimoApiKey（MiMo Key 回渲染进程）',
+    file: 'src/host/service.js',
+    from: '  delete copy.mimoApiKey;',
+    to: '  void copy.mimoApiKey;',
+    expect: 'mimoApiKey',
+  },
+  {
+    label: 'M2 MiMo 把正文放进 user 角色（MiMo 只合成 assistant 消息）',
+    file: 'src/host/speech.js',
+    from: "{ role: 'assistant', content: text },",
+    to: "{ role: 'user', content: text },",
+    expect: 'assistant',
+  },
+  {
+    label: 'M3 MiMo 错拿硅基流动的 Key 发给小米',
+    file: 'src/host/speech.js',
+    from: "const apiKey = String(typeof getMimoApiKey === 'function' ? getMimoApiKey() : '').trim();",
+    to: 'const apiKey = String(getApiKey()).trim();',
+    expect: 'MiMo 没配自己的 Key',
+  },
+  {
+    label: 'M4 MiMo 不校验 MP3 帧头（WAV/HTML 混进 .mp3 缓存）',
+    file: 'src/host/speech.js',
+    from: 'if (findFrameSync(bytes, skipId3v2(bytes)) < 0)',
+    to: 'if (false)',
+    expect: '非 MP3',
+  },
+  {
+    label: 'M5 GET /config 回 MiMo 完整 Key',
+    file: 'src/host/speech-routes.js',
+    from: '        masked: maskApiKey(mimoKey),',
+    to: '        masked: mimoKey,',
+    expect: '掩码',
+  },
+  {
+    label: 'M6 MiMo 播放不设 playbackRate（语速档位失效）',
+    file: 'src/client/speech-engine.js',
+    from: '    audio.playbackRate = target.applyPlaybackRate ? normalizeSpeechSpeed(target.options.speed) : 1;',
+    to: '    audio.playbackRate = 1;',
+    expect: 'playbackRate',
+  },
+  {
+    label: 'M7 MiMo 把倍速发给合成接口（破坏 1× 缓存复用）',
+    file: 'src/client/speech-engine.js',
+    from: '      speed: synthSpeedForEngine(target.options.engine, target.options.speed),',
+    to: '      speed: target.options.speed,',
+    expect: '1×',
+  },
+  {
+    label: 'M8 没配 MiMo Key 也列出 MiMo 音色',
+    file: 'src/client/article-speech.js',
+    from: '  const mimo = (cloud?.mimo?.configured === true ? (cloud.mimo.voices ?? MIMO_VOICES) : [])',
+    to: '  const mimo = (cloud?.mimo?.voices ?? MIMO_VOICES)',
+    expect: 'MiMo 音色',
+  },
 ];
 
 function countOccurrences(haystack, needle) {
@@ -188,7 +245,13 @@ function countOccurrences(haystack, needle) {
 function runTests() {
   // ★ H 的行为判据在 `speech-prefs.test.mjs`（真跑 `speechVoiceGroups`），
   //   只跑 `speech.test.mjs` 的话 H 只能靠静态源码扫描，那不是「有牙」的验证。
-  const result = spawnSync(process.execPath, ['--test', 'test/speech.test.mjs', 'test/speech-prefs.test.mjs'], {
+  // ★ 必须显式钉 TAP reporter：Node 22 起默认 reporter 换成了 spec，而本脚本的
+  //   `failingNames()` 只认 TAP 的 `not ok N - …`（与 `verify-all.mjs` 的 `test`
+  //   门禁 2026-12-06 踩的是同一个坑）。不钉的话在 Node 24 上每条变异体都报
+  //   「变红了，但红的不是预期那条」——连原来 12 条都会全灭（2026-12-29 实测）。
+  const result = spawnSync(process.execPath, [
+    '--test', '--test-reporter=tap', 'test/speech.test.mjs', 'test/speech-prefs.test.mjs',
+  ], {
     cwd: ROOT,
     encoding: 'utf8',
     timeout: 180_000,

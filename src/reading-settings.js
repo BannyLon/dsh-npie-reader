@@ -123,6 +123,16 @@ export const READING_DEFAULTS = {
    */
   speechApiKey: '',
   /**
+   * 朗读用的**小米 MiMo API Key**。
+   *
+   * ★ 与 `speechApiKey` 完全同一条纪律，但**必须单独存一个字段**：两家供应商的
+   *   Key 不通用，共用一个字段的话，填了 MiMo Key 就会把硅基流动的 Key 盖掉，
+   *   更糟的是把硅基流动的 Key 发到 `api.xiaomimimo.com` 去。
+   * ★ 同样落在宿主设置里、`publicSettings()` 显式剔除、登记进 `LIVE_WRITTEN_SETTINGS`，
+   *   界面只看 `GET /speech/config` 回的掩码。
+   */
+  mimoApiKey: '',
+  /**
    * 字幕翻成中文用哪条路（0.84.0）：`auto` / `google` / `model`。
    *
    * ★ 默认 `auto` = **先 Google，不通再用模型**，并把「这次实际用的哪个」告诉界面。
@@ -357,7 +367,7 @@ export function validateSettings(patch = {}) {
       if (!['original', 'translation', 'rewrite'].includes(value)) throw new Error('无效默认版本');
     } else if (key === 'customFont') {
       if (typeof value !== 'string' || value.length > 100) throw new Error('自选字体名最长 100 字符');
-    } else if (key === 'speechApiKey') {
+    } else if (key === 'speechApiKey' || key === 'mimoApiKey') {
       /**
        * 朗读用的 API Key。
        *
