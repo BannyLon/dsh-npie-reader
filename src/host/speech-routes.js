@@ -21,9 +21,11 @@
 
 import { isTrustedLocalRequest } from './trust.js';
 import {
-  SILICON_MODEL, SILICON_PRICE_PER_KB, SILICON_VOICE_DEFAULT, SILICON_VOICES, SPEECH_API_PREFIX, SPEECH_CHUNK_MAX,
+  NEUTTS_VOICE_DEFAULT, NEUTTS_VOICES, SILICON_MODEL, SILICON_PRICE_PER_KB,
+  SILICON_VOICE_DEFAULT, SILICON_VOICES, SPEECH_API_PREFIX, SPEECH_CHUNK_MAX,
   maskApiKey,
 } from '../speech.js';
+import { probeNeutts } from './neutts.js';
 
 // 前缀的真值在共用模块里（浏览器半区也要用）。这里转出去，方便调用点就近 import。
 export { SPEECH_API_PREFIX };
@@ -71,22 +73,44 @@ async function readBody(req, limit) {
  *   getApiKey: () => string,
  *   setApiKey: (key: string) => Promise<void>,
  *   log?: (message: string) => void,
+ *   neuttsProbe?: typeof probeNeutts,
+ *   modelDir?: string,
  * }} deps
  */
-export function makeSpeechRoutes({ synth, getApiKey, setApiKey, log = () => {} }) {
+export function makeSpeechRoutes({ synth, getApiKey, setApiKey, log = () => {}, neuttsProbe = probeNeutts, modelDir = '' }) {
+  /** 探测结果缓存 10 秒：GET /config 会被多个入口调用，不该每次都 spawn 一次 Python。 */
+  let probeCache = null;
+  async function neuttsStatus(force = false) {
+    if (!force && probeCache !== null && Date.now() - probeCache.at < 10_000) return probeCache.value;
+    const value = await neuttsProbe({ modelDir });
+    probeCache = { at: Date.now(), value };
+    return value;
+  }
+
   /** 配置状态。GET 与 POST 共用一份，避免两处各写一遍「什么算已配置」。 */
-  function configPayload() {
+  function configPayload(neutts = null) {
     const key = String(getApiKey() ?? '');
+    const configured = key.trim() !== '';
+    const state = neutts === null
+      ? { ready: false, reason: '', hint: '' }
+      : { ready: neutts.ready === true, reason: neutts.reason ?? '', hint: neutts.hint ?? '' };
     return {
       ok: true,
       // ★ 「已配置」的判据是**去掉空白后非空**，与合成器里那条判据同源
-      configured: key.trim() !== '',
+      configured,
+      // ★ 走宿主 `/synth` 的引擎有云端和本地 NeuTTS 两条；客户端下拉与导出靠这个总开关
+      synthReady: configured || state.ready,
       masked: maskApiKey(key.trim()),
       model: SILICON_MODEL,
       voiceDefault: SILICON_VOICE_DEFAULT,
       pricePerKb: SILICON_PRICE_PER_KB,
       chunkMax: SPEECH_CHUNK_MAX,
       voices: SILICON_VOICES,
+      neutts: {
+        ...state,
+        voices: NEUTTS_VOICES,
+        voiceDefault: NEUTTS_VOICE_DEFAULT,
+      },
     };
   }
 
@@ -100,7 +124,10 @@ export function makeSpeechRoutes({ synth, getApiKey, setApiKey, log = () => {} }
       const method = req.method ?? 'GET';
 
       if (rest === '/config') {
-        if (method === 'GET') return sendJson(res, 200, configPayload());
+        if (method === 'GET') {
+          const force = new URL(req.url ?? '/', 'http://127.0.0.1').searchParams.get('refresh') === '1';
+          return sendJson(res, 200, configPayload(await neuttsStatus(force)));
+        }
         if (method !== 'POST') return sendJson(res, 405, { ok: false, error: 'method not allowed' });
         let body;
         try {
@@ -128,7 +155,7 @@ export function makeSpeechRoutes({ synth, getApiKey, setApiKey, log = () => {} }
           log(`[朗读] 保存 API Key 失败：${error?.message ?? error}`);
           return sendJson(res, 500, { ok: false, error: '保存失败，设置文件可能不可写' });
         }
-        return sendJson(res, 200, configPayload());
+        return sendJson(res, 200, configPayload(await neuttsStatus()));
       }
 
       if (rest === '/synth') {

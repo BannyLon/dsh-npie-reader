@@ -45,14 +45,15 @@ export function safeFileName(title, page) {
  *   cost: number, minutes: number, filename: string }}
  */
 export function planSpeechExport(text, {
-  title = '', page = 1, cloudConfigured = false,
+  title = '', page = 1, cloudConfigured = false, free = false,
   maxBytes = EXPORT_MAX_BYTES, pricePerKb = SILICON_PRICE_PER_KB,
 } = {}) {
   const source = String(text ?? '');
   const bytes = speechBytes(source);
   const chars = [...source.replace(/\s/g, '')].length;
   const empty = {
-    ok: false, bytes, chars, cost: 0, minutes: 0, filename: safeFileName(title, page),
+    ok: false, bytes, chars, cost: 0, minutes: 0, free,
+    filename: safeFileName(title, page),
   };
   if (source.trim() === '') return { ...empty, error: '这一节没有可导出的正文' };
   if (!cloudConfigured) {
@@ -67,11 +68,12 @@ export function planSpeechExport(text, {
         + '请只导出当前这一节，别一次导出整本书（按字节计费，整本要几十块钱和几百次请求）。',
     };
   }
-  const cost = pricePerKb === SILICON_PRICE_PER_KB
-    ? estimateSpeechCost(source)
-    : (bytes / 1000) * pricePerKb;
+  const cost = free || pricePerKb === 0 ? 0
+    : pricePerKb === SILICON_PRICE_PER_KB
+      ? estimateSpeechCost(source)
+      : (bytes / 1000) * pricePerKb;
   return {
-    ok: true, error: '', bytes, chars, cost,
+    ok: true, error: '', bytes, chars, cost, free,
     minutes: Math.max(1, Math.ceil(chars / CHARS_PER_MINUTE)),
     filename: safeFileName(title, page),
   };
@@ -79,6 +81,10 @@ export function planSpeechExport(text, {
 
 /** 事前告知的那句话。已缓存段落不重复计费，所以写「最多」而不是「将扣」。 */
 export function exportQuote(plan) {
+  if (plan.free === true) {
+    return `导出这一节：约 ${plan.minutes} 分钟的语音，${plan.chars} 字，本机合成不花钱。`
+      + '已合成的段落会命中本机缓存。';
+  }
   const money = plan.cost < 0.01 ? '不到 1 分钱' : `约 ¥${plan.cost.toFixed(2)}`;
   return `导出这一节：最多 ${money}、约 ${plan.minutes} 分钟的语音，${plan.chars} 字。`
     + '已听过的段落会命中本机缓存，不重复收费。';

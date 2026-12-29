@@ -28,7 +28,7 @@ import {
 import { isPronunciationEnabled } from '../speech-pronunciation.js';
 import {
   SPEECH_API_PREFIX, SPEECH_CLOUD_CHUNK,
-  parseSpeechVoice,
+  isHostSpeechEngine, parseSpeechVoice,
 } from '../speech.js';
 import { createCloudPlayer, fetchCloudAudio } from './speech-engine.js';
 import { articleToMarkdown, downloadText, markdownFileName } from './article-markdown.js';
@@ -2698,7 +2698,10 @@ export function ReaderPage({ api, SessionProvider, renderSlot }) {
   const mainPlayerRef = useRef(null);
   const previewPlayerRef = useRef(null);
   const cloudDeps = () => ({
-    fetchAudio: (text, options) => fetchCloudAudio(SPEECH_API_PREFIX, text, options),
+    fetchAudio: (text, options) => fetchCloudAudio(SPEECH_API_PREFIX, text, {
+      ...options,
+      engine: parseSpeechVoice(speechVoiceRef.current).engine,
+    }),
   });
   const mainCloudPlayer = () => {
     if (mainPlayerRef.current === null) {
@@ -2733,8 +2736,15 @@ export function ReaderPage({ api, SessionProvider, renderSlot }) {
    */
   const previewVoice = () => {
     const parsed = parseSpeechVoice(speechVoiceRef.current);
-    if (parsed.engine === 'siliconflow') {
-      if (cloud?.configured !== true) { notify('云端朗读还没填 API Key', true); return; }
+    if (isHostSpeechEngine(parsed.engine)) {
+      if (parsed.engine === 'siliconflow' && cloud?.configured !== true) {
+        notify('云端朗读还没填 API Key', true);
+        return;
+      }
+      if (parsed.engine === 'neutts' && cloud?.neutts?.ready !== true) {
+        notify('本地 NeuTTS 还没装好，到「设置 → 朗读」看安装步骤', true);
+        return;
+      }
       previewCloudPlayer().play([SPEECH_SAMPLE], { voice: parsed.voice, speed: speechRateRef.current });
       return;
     }
@@ -2791,9 +2801,13 @@ export function ReaderPage({ api, SessionProvider, renderSlot }) {
     // ★ 读 ref 而不是 localStorage：换音色后同一会话内立刻生效，不用重开面板
     const parsed = parseSpeechVoice(speechVoiceRef.current);
 
-    if (parsed.engine === 'siliconflow') {
-      if (cloud?.configured !== true) {
+    if (isHostSpeechEngine(parsed.engine)) {
+      if (parsed.engine === 'siliconflow' && cloud?.configured !== true) {
         notify('云端朗读还没填 API Key。到「设置 → 朗读」里填一个硅基流动的 Key。', true);
+        return;
+      }
+      if (parsed.engine === 'neutts' && cloud?.neutts?.ready !== true) {
+        notify('本地 NeuTTS 还没装好。到「设置 → 朗读 → 本地 NeuTTS」看安装步骤。', true);
         return;
       }
       const player = mainCloudPlayer();
@@ -3305,7 +3319,7 @@ export function ReaderPage({ api, SessionProvider, renderSlot }) {
                             花谁的钱。
                           ★ 没有中文语音时**不禁用一个空下拉**：换成一行说明。 */}
                       <div className="npr-menu-row" role="group" aria-label="朗读声音">
-                        {voiceGroups.local.length > 0 || voiceGroups.remote.length > 0 ? (
+                        {voiceGroups.local.length > 0 || voiceGroups.remote.length > 0 || voiceGroups.neutts.length > 0 ? (
                           <>
                             <span className="npr-menu-label">朗读声音</span>
                             <div className="npr-menu-pick">
@@ -3317,6 +3331,13 @@ export function ReaderPage({ api, SessionProvider, renderSlot }) {
                                     「我选的温柔女声变成了婷婷」，而设置里那个值其实还在。 */}
                                 {activeVoiceValue === '' && (
                                   <option value="" disabled>（当前选的音色现在用不了）</option>
+                                )}
+                                {voiceGroups.neutts.length > 0 && (
+                                  <optgroup label="本地 NeuTTS（免费 · 离线）">
+                                    {voiceGroups.neutts.map((item) => (
+                                      <option key={item.value} value={item.value}>{item.label}</option>
+                                    ))}
+                                  </optgroup>
                                 )}
                                 {voiceGroups.remote.length > 0 && (
                                   <optgroup label="云端 · 更自然（按字数计费）">
@@ -3343,10 +3364,10 @@ export function ReaderPage({ api, SessionProvider, renderSlot }) {
                       {/* ★ 这条说明放在**下面单独一行**，不塞进上面那个 flex 行：
                           那一行是「标签 + 控件」的固定形态，多一段长文字会把下拉挤成
                           几个像素宽（0.54.0 量过：菜单总宽 293px，下拉只剩 158px）。 */}
-                      {voiceGroups.remote.length === 0 && voiceGroups.local.length > 0 && (
+                      {voiceGroups.remote.length === 0 && voiceGroups.neutts.length === 0 && voiceGroups.local.length > 0 && (
                         <div className="npr-menu-row" role="note">
                           <span className="npr-menu-hint">
-                            这些是本机语音 —— 机器味就是它们给的。想换更自然的声音：设置 → 朗读 → 填一个硅基流动 API Key，这里会多出一组云端音色（按字数计费）。
+                            这些是本机语音 —— 机器味就是它们给的。想换更自然的声音：设置 → 朗读 → 装本地 NeuTTS（免费离线），或填一个硅基流动 API Key（按字数计费）。
                           </span>
                         </div>
                       )}

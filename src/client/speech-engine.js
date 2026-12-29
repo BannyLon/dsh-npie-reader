@@ -80,6 +80,8 @@ export function createCloudPlayer({ fetchAudio, createAudio, onState = () => {},
   async function playAt(target, index) {
     if (target.cancelled) return;
     if (index >= target.chunks.length) {
+      // 哨兵：这一节念完了。调用方据此把节内断点归零。
+      target.options?.onProgress?.(target.chunks.length);
       teardown(target);
       if (run === target) run = null;
       onState('idle');
@@ -111,6 +113,8 @@ export function createCloudPlayer({ fetchAudio, createAudio, onState = () => {},
     audio.src = url;
     try {
       await audio.play();
+      // ★ 只有真的出声了才报进度：取块失败时不能把「没听到的块」记成断点。
+      target.options?.onProgress?.(index);
     } catch (error) {
       // ★ 这里最常见的失败是 autoplay 被拦（`NotAllowedError`）。不能静默吞掉：
       //   用户点的是「朗读」，什么声音都没有、也没有提示，他会以为功能坏了。
@@ -186,11 +190,11 @@ export function createCloudPlayer({ fetchAudio, createAudio, onState = () => {},
  * ★ 把**宿主**返回的错误文案原样抛出去：它已经是给人看的中文（「余额不足」
  *   「API Key 无效」），在这里再包一层只会把它盖成「请求失败」。
  */
-export async function fetchCloudAudio(prefix, text, { voice, speed, signal }) {
+export async function fetchCloudAudio(prefix, text, { voice, speed, signal, engine = 'siliconflow' }) {
   const response = await fetch(`${prefix}/synth`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', accept: 'audio/mpeg' },
-    body: JSON.stringify({ text, voice, speed }),
+    body: JSON.stringify({ text, voice, speed, engine }),
     cache: 'no-store',
     signal,
   });

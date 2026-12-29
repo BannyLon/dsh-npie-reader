@@ -79,9 +79,9 @@ describe('声音下拉：两组分开，云端在前', () => {
     assert.equal(groups.local.length, 2);
   });
 
-  it('一个中文语音都没有时两组都是空（界面上要给出说明，不是空下拉）', () => {
+  it('一个中文语音都没有时三组都是空（界面上要给出说明，不是空下拉）', () => {
     const groups = speechVoiceGroups({ voices: [{ name: 'Samantha', lang: 'en-US' }] });
-    assert.deepEqual(groups, { local: [], remote: [] });
+    assert.deepEqual(groups, { local: [], remote: [], neutts: [] });
   });
 });
 

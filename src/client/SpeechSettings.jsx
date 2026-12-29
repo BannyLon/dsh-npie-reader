@@ -9,6 +9,7 @@ import {
   SPEECH_VOICE_KEY, SPEECH_RATE_KEY, SPEECH_RATES,
   activeSpeechVoiceValue, speechVoiceGroups, writeSpeechPrefs,
 } from './article-speech.js';
+import { readAutoNext, writeAutoNext } from './ebook-speech.js';
 
 /** 试听用的那句话。两个试听按钮共用一份，免得「测 Key」和「试音色」念的不一样。 */
 const PREVIEW_SENTENCE = '试听一下，2026 年的秋天，AI 让阅读变快了吗？';
@@ -35,6 +36,8 @@ export function SpeechSettings({ notify }) {
   const [message, setMessage] = useState('');
   /** 发音修正开关存在浏览器本地，不进宿主配置：它只影响送合成的那串文本。 */
   const [pronEnabled, setPronEnabled] = useState(() => isPronunciationEnabled(globalThis.localStorage));
+  /** 电子书听完一节自动翻页并连播，默认开。 */
+  const [autoNext, setAutoNext] = useState(() => readAutoNext(globalThis.localStorage));
 
   /**
    * 朗读偏好（声音 / 语速）。0.76.1 从阅读页的 ⋯ 菜单搬上来一份。
@@ -92,9 +95,12 @@ export function SpeechSettings({ notify }) {
     setPrefNote('');
   };
 
-  const load = async () => {
+  const load = async (refresh = false) => {
     try {
-      const response = await fetch(`${SPEECH_API_PREFIX}/config`, { cache: 'no-store' });
+      const response = await fetch(
+        `${SPEECH_API_PREFIX}/config${refresh ? '?refresh=1' : ''}`,
+        { cache: 'no-store' },
+      );
       const body = await response.json();
       setConfig(body?.ok === true ? body : { configured: false });
     } catch (error) {
@@ -167,16 +173,17 @@ export function SpeechSettings({ notify }) {
     const parsed = parseSpeechVoice(activeVoice || speechVoice);
     setBusy(true);
     setPrefNote('');
-    if (parsed.engine === 'siliconflow') {
+    if (parsed.engine === 'siliconflow' || parsed.engine === 'neutts') {
       const url = { value: '' };
       try {
         const blob = await fetchCloudAudio(SPEECH_API_PREFIX, PREVIEW_SENTENCE, {
           voice: parsed.voice || SILICON_VOICE_DEFAULT, speed: speechRate,
+          engine: parsed.engine,
         });
         url.value = URL.createObjectURL(blob);
         const audio = new Audio(url.value);
         await audio.play();
-        setPrefNote('正在用云端音色试听。');
+        setPrefNote(parsed.engine === 'neutts' ? '正在用本地 NeuTTS 试听。' : '正在用云端音色试听。');
       } catch (error) {
         setPrefNote(`试听失败：${error?.message ?? String(error)}`);
       } finally {
@@ -212,19 +219,148 @@ export function SpeechSettings({ notify }) {
   const ready = config !== null && !config?.error;
   // 单价的两个口径都由常量算出来，不在这里写死数字
   const perKChar = (SILICON_PRICE_PER_KB * 3).toFixed(2);
-  const hasVoiceOptions = voiceGroups.local.length > 0 || voiceGroups.remote.length > 0;
+  const hasVoiceOptions = voiceGroups.local.length > 0
+    || voiceGroups.remote.length > 0
+    || voiceGroups.neutts.length > 0;
+  const neuttsReady = config?.neutts?.ready === true;
 
   /* 三段，一件事一组。
      ★ 0.76.1 及以前这里是一个 `.npr-service` 灰盒：Key、状态、缓存说明、声音、语速、
        多音字全在同一层，八件事一样重；灰盒还套在白卡上，正是本表别处批评过的
        「卡片套卡片」。
-     ★ 现在只用设置页自己的语言：分组微标 + 细线（`.npr-set-group`）、自绘折角下拉
+     ★ 顺序按「先能听、再可选」：本地引擎与音色排在最前，未配置的云端 Key 退到第二组。
+       用户打开这一屏要的是挑一个顺耳的声音，不是先填一串Key。
+     ★ 只用设置页自己的语言：分组微标 + 细线（`.npr-set-group`）、自绘折角下拉
        （`.npr-set-field.is-select`）、灰槽浮白块（`.npr-segmented`）、开关
        （`.npr-switch`）。不新造视觉，也不再有橙色实心块。
      ★ 长解释收进 `<details>`：可见的只有「通没通 / 多少钱 / 怎么选」，点开才是
        「它凭什么不上传 / 词表长什么样」。 */
   return <div className="npr-settings-card npr-speech">
-    {/* ① 云端语音：先回答「通没通」，再给输入口 */}
+    {/* ① 朗读偏好：这里是**偏好中心**，阅读页的 ⋯ 菜单与电子书 FAB 的语速槽
+        仍保留为「就地快切」（听着的时候想调，跳进来会先停播再重听）。
+        三处读写同一把键，不会再出现「设置里选了 A、阅读页还在用 B」。 */}
+    <div className="npr-set-group">
+      <p className="npr-set-group-title">
+        朗读偏好
+        <span className="npr-speech-state">文章 · 电子书共用</span>
+      </p>
+      {/* 本地 NeuTTS 的状态和「重新检测」并成一条：状态与它的动作挨在一起，
+          不再把状态塞进三列网格的中间列、按钮孤零零甩到最右边。 */}
+      <div className="npr-speech-engine">
+        <span className={`npr-speech-state ${neuttsReady ? 'is-on' : 'is-off'}`}>
+          {config === null ? '本地 NeuTTS · 读取中…'
+            : neuttsReady ? '本地 NeuTTS 已就绪 · 免费离线'
+              : '本地 NeuTTS 未装好'}
+        </span>
+        <button type="button" className="npr-speech-test"
+          disabled={busy || !ready} onClick={() => void load(true)}>
+          重新检测
+        </button>
+      </div>
+      {!neuttsReady && (
+        <div className="npr-speech-guide">
+          <p className="npr-speech-meta">
+            {config?.neutts?.reason ? `${config.neutts.reason}。` : ''}
+            {config?.neutts?.hint ? ` ${config.neutts.hint}` : ''}
+          </p>
+          <details className="npr-speech-more">
+            <summary>怎么装本地 NeuTTS（只需一次，装完不花钱）</summary>
+            <p>① 终端运行 <code>pip install neutts</code>（已装过可跳过）。</p>
+            <p>
+              ② 浏览器打开 <code>huggingface.co/neuphonic/neutts-mini-1</code>，点同意条款，
+              只下载 <code>neutts-backbone-q8_0.gguf</code>（54 MB）和
+              <code>neutts-decoder-q8_0.gguf</code>（25 MB）。
+            </p>
+            <p>
+              ③ 把这两个文件放进 <code>~/.cache/huggingface/NeuTTS/</code>（文件夹不存在就新建）。
+            </p>
+            <p>④ 点「重新检测」，再到下面「声音」里选本地 NeuTTS。</p>
+          </details>
+        </div>
+      )}
+      <div className="npr-speech-row">
+        <span className="npr-speech-label">声音</span>
+        {hasVoiceOptions ? <>
+          <span className="npr-set-field is-select">
+            <select aria-label="朗读声音"
+              value={activeVoice}
+              onChange={(event) => chooseVoice(event.target.value)}>
+              {/* 选过云端音色、但 Key 后来被清空：如实说明，不静默跳到第一项 */}
+              {activeVoice === '' && <option value="" disabled>（当前选的音色现在用不了）</option>}
+              {voiceGroups.neutts.length > 0 && (
+                <optgroup label="本地 NeuTTS（免费 · 离线）">
+                  {voiceGroups.neutts.map((item) => (
+                    <option key={item.value} value={item.value}>{item.label}</option>
+                  ))}
+                </optgroup>
+              )}
+              {voiceGroups.remote.length > 0 && (
+                <optgroup label="云端 · 更自然（按字数计费）">
+                  {voiceGroups.remote.map((item) => (
+                    <option key={item.value} value={item.value}>{item.label}</option>
+                  ))}
+                </optgroup>
+              )}
+              {voiceGroups.local.length > 0 && (
+                <optgroup label="本机语音（免费 · 离线）">
+                  {voiceGroups.local.map((item) => (
+                    <option key={item.value} value={item.value}>{item.label}</option>
+                  ))}
+                </optgroup>
+              )}
+            </select>
+          </span>
+          <button type="button" className="npr-speech-test" disabled={busy} onClick={() => void previewVoice()}>试听</button>
+        </> : (
+          <p className="npr-settings-hint npr-speech-wide">
+            这台机器没有中文语音，也还没装本地 NeuTTS 或配云端朗读。按上面「本地 NeuTTS」的安装步骤装一次，
+            或填一个硅基流动的 API Key；系统设置 → 辅助功能 → 朗读内容里也能下载中文声音。
+          </p>
+        )}
+      </div>
+      <div className="npr-speech-row npr-speech-row-rate" role="group" aria-label="朗读语速">
+        <span className="npr-speech-label">语速</span>
+        <div className="npr-segmented">
+          {SPEECH_RATES.map((item) => (
+            <button key={item.rate} type="button"
+              aria-pressed={item.rate === speechRate}
+              onClick={() => chooseRate(item.rate)}>
+              {item.label}
+            </button>
+          ))}
+        </div>
+        <span className="npr-speech-value">{speechRate}×</span>
+      </div>
+      <p className="npr-speech-meta">
+        改完立刻生效。语速不影响云端计费（按送去的文本字数算），但换语速后同一段会按新语速重新合成一次。
+      </p>
+      <div className="npr-speech-behavior">
+        <div className="npr-settings-toggle-row">
+          <p className="npr-speech-toggle-note">
+            <strong>听完自动翻页连播</strong>
+            <span>一节念完自动翻到下一节接着念，画面跟着走；最后一节念完自动停。关掉后只播当前这一节。</span>
+          </p>
+          <label className="npr-switch">
+            <input
+              type="checkbox"
+              aria-label="听完自动翻页连播"
+              checked={autoNext}
+              onChange={(event) => {
+                const next = event.target.checked;
+                writeAutoNext(globalThis.localStorage, next);
+                setAutoNext(next);
+              }} />
+            <span />
+          </label>
+        </div>
+        <p className="npr-speech-behavior-note">
+          切出 dsh 窗口时，本地 NeuTTS 和云端朗读会接着播；本机语音会停下（系统语音切走后不可靠）。
+        </p>
+      </div>
+      {prefNote && <p className="npr-speech-probe" role="status">{prefNote}</p>}
+    </div>
+
+    {/* ② 云端语音：可选增强，先回答「通没通」，再给输入口 */}
     <div className="npr-set-group">
       <p className="npr-set-group-title">
         云端语音
@@ -287,73 +423,13 @@ export function SpeechSettings({ notify }) {
       </details>
     </div>
 
-    {/* ② 朗读偏好：这里是**偏好中心**，阅读页的 ⋯ 菜单与电子书 FAB 的语速槽
-        仍保留为「就地快切」（听着的时候想调，跳进来会先停播再重听）。
-        三处读写同一把键，不会再出现「设置里选了 A、阅读页还在用 B」。 */}
-    <div className="npr-set-group">
-      <p className="npr-set-group-title">
-        朗读偏好
-        <span className="npr-speech-state">文章 · 电子书共用</span>
-      </p>
-      <div className="npr-speech-row">
-        <span className="npr-speech-label">声音</span>
-        {hasVoiceOptions ? <>
-          <span className="npr-set-field is-select">
-            <select aria-label="朗读声音"
-              value={activeVoice}
-              onChange={(event) => chooseVoice(event.target.value)}>
-              {/* 选过云端音色、但 Key 后来被清空：如实说明，不静默跳到第一项 */}
-              {activeVoice === '' && <option value="" disabled>（当前选的音色现在用不了）</option>}
-              {voiceGroups.remote.length > 0 && (
-                <optgroup label="云端 · 更自然（按字数计费）">
-                  {voiceGroups.remote.map((item) => (
-                    <option key={item.value} value={item.value}>{item.label}</option>
-                  ))}
-                </optgroup>
-              )}
-              {voiceGroups.local.length > 0 && (
-                <optgroup label="本机语音（免费 · 离线）">
-                  {voiceGroups.local.map((item) => (
-                    <option key={item.value} value={item.value}>{item.label}</option>
-                  ))}
-                </optgroup>
-              )}
-            </select>
-          </span>
-          <button type="button" className="npr-speech-test" disabled={busy} onClick={() => void previewVoice()}>试听</button>
-        </> : (
-          <p className="npr-settings-hint npr-speech-wide">
-            这台机器没有中文语音，也还没配云端朗读。系统设置 → 辅助功能 → 朗读内容 →
-            系统声音 → 管理声音，下载一个中文声音；或者在上面填一个硅基流动的 API Key。
-          </p>
-        )}
-      </div>
-      <div className="npr-speech-row npr-speech-row-rate" role="group" aria-label="朗读语速">
-        <span className="npr-speech-label">语速</span>
-        <div className="npr-segmented">
-          {SPEECH_RATES.map((item) => (
-            <button key={item.rate} type="button"
-              aria-pressed={item.rate === speechRate}
-              onClick={() => chooseRate(item.rate)}>
-              {item.label}
-            </button>
-          ))}
-        </div>
-        <span className="npr-speech-value">{speechRate}×</span>
-      </div>
-      <p className="npr-speech-meta">
-        改完立刻生效。语速不影响云端计费（按送去的文本字数算），但换语速后同一段会按新语速重新合成一次。
-      </p>
-      {prefNote && <p className="npr-speech-probe" role="status">{prefNote}</p>}
-    </div>
-
     {/* ③ 念准多音字 */}
     <div className="npr-set-group">
       <p className="npr-set-group-title">念准多音字</p>
       <div className="npr-settings-toggle-row">
         <p className="npr-speech-toggle-note">
-          默认打开。把「行李」「重庆」这类容易念错的词换成同音字再送进语音引擎（「行理」「崇庆」），
-          屏幕上看到的正文、划线、笔记和导出一个字都不改。
+          <strong>只改读音，不改正文</strong>
+          <span>默认打开。把「行李」「重庆」这类容易念错的词换成同音字再送进语音引擎（「行理」「崇庆」），屏幕上看到的正文、划线、笔记和导出一个字都不改。</span>
         </p>
         <label className="npr-switch">
           <input

@@ -20,8 +20,8 @@ import { createHash } from 'node:crypto';
 import { mkdir, readFile, readdir, stat, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
-  SILICON_ENDPOINT, SILICON_MODEL, SPEECH_CHUNK_MAX,
-  normalizeSiliconVoice, normalizeSpeechSpeed, siliconVoiceParam, speechBytes,
+  NEUTTS_VOICE_DEFAULT, SILICON_ENDPOINT, SILICON_MODEL, SPEECH_CHUNK_MAX,
+  normalizeNeuttsVoice, normalizeSiliconVoice, normalizeSpeechSpeed, siliconVoiceParam, speechBytes,
 } from '../speech.js';
 
 /** 合成请求的超时。云端 TTS 一段 300 字通常 1–3 秒，60 秒是「明显卡死」的界线。 */
@@ -73,11 +73,14 @@ function describeHttpError(status, bodyText) {
  *   cacheDir: string,
  *   log?: (message: string) => void,
  *   fetchImpl?: typeof fetch,
+ *   neutts?: { synthesize: (req: { text: string, voice: string, speed: number }) => Promise<{ bytes: Buffer, mime: string }> } | null,
  * }} deps
  *   `getApiKey` 是**函数**而不是字符串：用户在设置页填完 Key 之后必须立刻生效，
  *   传值的话要重启插件才行（而设置页会显示「已保存」，于是这是个静默的假象）。
+ *   ★ `neutts` 是可选的本机合成器（0.94.0）：两种引擎共用同一份缓存与 inflight 去重，
+ *     但缓存 key 必须带引擎标识，否则「同一段话选云端 / 选本地」会互相命中对方音频。
  */
-export function createSpeechSynth({ getApiKey, cacheDir, log = () => {}, fetchImpl = globalThis.fetch }) {
+export function createSpeechSynth({ getApiKey, cacheDir, log = () => {}, fetchImpl = globalThis.fetch, neutts = null }) {
   /** 同一段文本正在合成时，第二个请求挂到同一个 Promise 上，不重复计费。 */
   const inflight = new Map();
 
@@ -120,13 +123,15 @@ export function createSpeechSynth({ getApiKey, cacheDir, log = () => {}, fetchIm
       //   他会以为是文章本身不完整。
       throw new SpeechError(`一次最多合成 ${SPEECH_CHUNK_MAX} 字，这段有 ${text.length} 字`, 'TEXT_TOO_LONG', 400);
     }
-    const apiKey = String(getApiKey() ?? '').trim();
-    if (apiKey === '') {
-      throw new SpeechError('还没填硅基流动的 API Key。到「设置 → 朗读」里填一个。', 'NO_KEY', 400);
-    }
-    const voice = normalizeSiliconVoice(request?.voice);
+    const engine = request?.engine === 'neutts' ? 'neutts' : 'siliconflow';
+    const voice = engine === 'neutts'
+      ? normalizeNeuttsVoice(request?.voice)
+      : normalizeSiliconVoice(request?.voice);
     const speed = normalizeSpeechSpeed(request?.speed);
-    const key = cacheKeyOf({ model: SILICON_MODEL, voice, speed, text });
+    const key = cacheKeyOf({
+      model: engine === 'neutts' ? 'neutts-mini-1' : SILICON_MODEL,
+      voice, speed, text,
+    });
 
     const cached = await readCache(key);
     if (cached !== null) return { bytes: cached, mime: 'audio/mpeg', cached: true, bytesBilled: 0 };
@@ -137,52 +142,74 @@ export function createSpeechSynth({ getApiKey, cacheDir, log = () => {}, fetchIm
       return { bytes, mime: 'audio/mpeg', cached: true, bytesBilled: 0 };
     }
 
-    const job = (async () => {
-      let response;
-      try {
-        response = await fetchImpl(SILICON_ENDPOINT, {
-          method: 'POST',
-          signal: AbortSignal.timeout(SYNTH_TIMEOUT_MS),
-          headers: {
-            authorization: `Bearer ${apiKey}`,
-            'content-type': 'application/json',
-            accept: 'audio/mpeg',
-          },
-          body: JSON.stringify({
-            model: SILICON_MODEL,
-            input: text,
-            // 官方要求形如 `模型:音色`，只写 `claire` 会被当成「不存在的模型」
-            voice: siliconVoiceParam(voice),
-            response_format: 'mp3',
-            speed,
-          }),
-        });
-      } catch (error) {
-        if (error?.name === 'TimeoutError' || error?.name === 'AbortError') {
-          throw new SpeechError(`合成超时（${SYNTH_TIMEOUT_MS / 1000} 秒没有响应）`, 'TIMEOUT', 504);
+    /** 本机 NeuTTS 与云端共用同一条缓存 / inflight 通道，只有取字节的方式不同。 */
+    const job = engine === 'neutts'
+      ? (async () => {
+        if (neutts === null) {
+          throw new SpeechError('本地 NeuTTS 还没准备好，到「设置 → 朗读」看安装提示。', 'NEUTTS_UNAVAILABLE', 501);
         }
-        throw new SpeechError(`连不上 api.siliconflow.cn：${error?.message ?? error}`, 'NETWORK', 502);
-      }
-      if (!response.ok) {
-        let bodyText = '';
-        try { bodyText = await response.text(); } catch { bodyText = ''; }
-        throw describeHttpError(response.status, bodyText);
-      }
-      const buffer = await response.arrayBuffer();
-      const bytes = Buffer.from(buffer);
-      if (bytes.length === 0) {
-        // 200 + 空 body 是「上游静默失败」的典型形态。当成错误报出来，别写进缓存
-        // —— 否则这个 0 字节会被缓存 90 天，那篇文章再也读不出声。
-        throw new SpeechError('云端返回了空音频', 'EMPTY_AUDIO', 502);
-      }
-      await writeCache(key, bytes);
-      return bytes;
-    })();
+        let result;
+        try {
+          result = await neutts.synthesize({ text, voice: voice || NEUTTS_VOICE_DEFAULT, speed });
+        } catch (error) {
+          if (Number.isInteger(error?.status)) throw error;
+          throw new SpeechError(`本地 NeuTTS 合成失败：${error?.message ?? error}`, 'NEUTTS_FAILED', 502);
+        }
+        const bytes = Buffer.from(result.bytes);
+        if (bytes.length === 0) throw new SpeechError('本地 NeuTTS 返回了空音频', 'EMPTY_AUDIO', 502);
+        await writeCache(key, bytes);
+        return bytes;
+      })()
+      : (async () => {
+        const apiKey = String(getApiKey() ?? '').trim();
+        if (apiKey === '') {
+          throw new SpeechError('还没填硅基流动的 API Key。到「设置 → 朗读」里填一个。', 'NO_KEY', 400);
+        }
+        let response;
+        try {
+          response = await fetchImpl(SILICON_ENDPOINT, {
+            method: 'POST',
+            signal: AbortSignal.timeout(SYNTH_TIMEOUT_MS),
+            headers: {
+              authorization: `Bearer ${apiKey}`,
+              'content-type': 'application/json',
+              accept: 'audio/mpeg',
+            },
+            body: JSON.stringify({
+              model: SILICON_MODEL,
+              input: text,
+              // 官方要求形如 `模型:音色`，只写 `claire` 会被当成「不存在的模型」
+              voice: siliconVoiceParam(voice),
+              response_format: 'mp3',
+              speed,
+            }),
+          });
+        } catch (error) {
+          if (error?.name === 'TimeoutError' || error?.name === 'AbortError') {
+            throw new SpeechError(`合成超时（${SYNTH_TIMEOUT_MS / 1000} 秒没有响应）`, 'TIMEOUT', 504);
+          }
+          throw new SpeechError(`连不上 api.siliconflow.cn：${error?.message ?? error}`, 'NETWORK', 502);
+        }
+        if (!response.ok) {
+          let bodyText = '';
+          try { bodyText = await response.text(); } catch { bodyText = ''; }
+          throw describeHttpError(response.status, bodyText);
+        }
+        const buffer = await response.arrayBuffer();
+        const bytes = Buffer.from(buffer);
+        if (bytes.length === 0) {
+          // 200 + 空 body 是「上游静默失败」的典型形态。当成错误报出来，别写进缓存
+          // —— 否则这个 0 字节会被缓存 90 天，那篇文章再也读不出声。
+          throw new SpeechError('云端返回了空音频', 'EMPTY_AUDIO', 502);
+        }
+        await writeCache(key, bytes);
+        return bytes;
+      })();
 
     inflight.set(key, job);
     try {
       const bytes = await job;
-      return { bytes, mime: 'audio/mpeg', cached: false, bytesBilled: speechBytes(text) };
+      return { bytes, mime: 'audio/mpeg', cached: false, bytesBilled: engine === 'neutts' ? 0 : speechBytes(text) };
     } finally {
       inflight.delete(key);
     }

@@ -11,10 +11,12 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, it } from 'node:test';
 import {
-  LISTEN_KEY_PREFIX, listenKey, readListenPage, ebookSpeechPlan,
-  createEbookSpeech, createLocalEngine,
+  LISTEN_KEY_PREFIX, listenKey, readListenPage, parseListenProgress, writeListenProgress,
+  AUTO_NEXT_KEY, readAutoNext, writeAutoNext,
+  ebookSpeechPlan, createEbookSpeech, createLocalEngine,
 } from '../src/client/ebook-speech.js';
 import { SPEECH_CLOUD_CHUNK } from '../src/speech.js';
+import { createCloudPlayer } from '../src/client/speech-engine.js';
 import { stripComments } from '../scripts/strip-comments.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'client');
@@ -43,7 +45,7 @@ function fakeStorage(initial = {}) {
   };
 }
 
-function setup(plan, { bookId = 'book-1', page = 3, storage = fakeStorage() } = {}) {
+function setup(plan, { bookId = 'book-1', page = 3, storage = fakeStorage(), onFinished = () => {} } = {}) {
   const log = [];
   const notices = [];
   const cloud = fakeEngine(log, 'cloud');
@@ -54,6 +56,7 @@ function setup(plan, { bookId = 'book-1', page = 3, storage = fakeStorage() } = 
     planOf: () => plan,
     notify: (message, isError) => notices.push({ message, isError }),
     onState: phase => log.push(`state:${phase}`),
+    onFinished,
     cloud, local, storage, bookId,
     getPage: () => page,
     onListenPage: value => { listened = value; },
@@ -342,9 +345,30 @@ describe('A1 · 接线守卫：按钮真的接上了，且该停就停', () => {
     assert.match(speechSource, /controllerRef\.current\?\.dispose\(\)/);
   });
 
+  it('★ 切 tab 停播只针对本机语音，本地 NeuTTS / 云端切走继续播', () => {
+    assert.match(speechSource, /const onHidden = \(\) => \{[\s\S]*?if \(engine === 'system'\) stop\(\);/);
+    assert.match(speechSource, /parseSpeechVoice\(storage\?\.getItem\?\.\(SPEECH_VOICE_KEY\) \?\? ''\)\.engine/);
+  });
+
+  it('★ 页眉有一键回到上次听的那一节并从断点起播，且不改读位', () => {
+    assert.match(bookSource, /ebookSpeech\.listenPage !== page/);
+    assert.match(bookSource, /ebookSpeech\.listenProgress\.chunk > 0/);
+    assert.match(bookSource, /setResumeTarget\(ebookSpeech\.listenPage\); go\(ebookSpeech\.listenPage\)/);
+    assert.match(bookSource, /resumeFromSaved\(\)/);
+    assert.match(bookSource, /npr-ebook-resume/);
+  });
+
+  it('★ 听完一节自动翻页并连播：哨兵 → onAutoNext → 等正文到位起播', () => {
+    assert.match(speechSource, /if \(done\) onFinished\(heard\)/);
+    assert.match(speechSource, /onFinished: \(heard\)/);
+    assert.match(speechSource, /if \(autoNext &&[\s\S]*?heard < count\) next\(heard \+ 1\)/);
+    assert.match(bookSource, /onAutoNext: \(next\) => \{ setResumeTarget\(next\); go\(next\); \}/);
+    assert.match(bookSource, /if \(page !== resumeTarget \|\| section\?\.n !== page\) return;/);
+  });
+
   it('★ 换书重建控制器 + 重读听位（否则听位写进上一本书的键）', () => {
     assert.match(speechSource, /\}, \[bookId, stop\]\)/);
-    assert.match(speechSource, /setListenPage\(readListenPage\(storage, bookId, total,/);
+    assert.match(speechSource, /setListenProgress\(parseListenProgress\(/);
     assert.match(speechSource, /\}, \[bookId, total, storage\]\)/);
   });
 
@@ -355,5 +379,132 @@ describe('A1 · 接线守卫：按钮真的接上了，且该停就停', () => {
   it('反向对照：判据本身会变红（喂一段肯定不匹配的样本）', () => {
     assert.doesNotMatch(stripComments('const x = 1;'), /useEbookSpeech/);
     assert.throws(() => assert.match(stripComments('const x = 1;'), /onClick=\{ebookSpeech\.toggle\}/));
+  });
+});
+
+describe('A1 · 断点续听：记住第几节第几块，下次从那里接着念', () => {
+  it('老值「3」兼容成 { page: 3, chunk: 0 }；JSON 值读出节内块号', () => {
+    assert.deepEqual(parseListenProgress('3', 20, 7), { page: 3, chunk: 0 });
+    assert.deepEqual(parseListenProgress('{"page":3,"chunk":7}', 20, 7), { page: 3, chunk: 7 });
+  });
+
+  it('坏值 / 越界节号 / 负块号都自己兜住，不抛', () => {
+    assert.deepEqual(parseListenProgress('oops', 20, 7), { page: 7, chunk: 0 });
+    assert.deepEqual(parseListenProgress('999', 20, 7), { page: 7, chunk: 0 });
+    assert.deepEqual(parseListenProgress('{"page":3,"chunk":-1}', 20, 7), { page: 3, chunk: 0 });
+    assert.deepEqual(parseListenProgress(null, 20, 7), { page: 7, chunk: 0 });
+  });
+
+  it('chunk 为 0 仍写纯整数（向后兼容），有断点才写 JSON', () => {
+    const store = fakeStorage();
+    writeListenProgress(store, 'b1', { page: 3, chunk: 0 });
+    assert.equal(store.getItem(listenKey('b1')), '3');
+    writeListenProgress(store, 'b1', { page: 3, chunk: 5 });
+    assert.deepEqual(parseListenProgress(store.getItem(listenKey('b1')), 20, 1), { page: 3, chunk: 5 });
+  });
+
+  it('★ 同一节再来听：从保存的那块起播，不从头念；onProgress 回传绝对块号', () => {
+    const store = fakeStorage({ [listenKey('book-1')]: '{"page":3,"chunk":1}' });
+    const t = setup(OK_PLAN, { page: 3, storage: store });
+    t.controller.toggle();
+    const play = t.local.plays[0];
+    assert.deepEqual(play.chunks, ['第二句。'], '只送剩余块，不从第一句重念');
+    assert.equal(typeof play.options.onProgress, 'function');
+    play.options.onProgress(0);
+    assert.equal(store.getItem(listenKey('book-1')), '{"page":3,"chunk":1}');
+    play.options.onProgress(1);
+    assert.equal(store.getItem(listenKey('book-1')), '3', '播完哨兵 ⇒ 块号归零，下次从头听');
+  });
+
+  it('换了一节则从 0 开始，并覆盖掉上一节的块号', () => {
+    const store = fakeStorage({ [listenKey('book-1')]: '{"page":2,"chunk":4}' });
+    const t = setup(OK_PLAN, { page: 3, storage: store });
+    t.controller.toggle();
+    assert.deepEqual(t.local.plays[0].chunks, ['第一句。', '第二句。']);
+    assert.equal(store.getItem(listenKey('book-1')), '3');
+  });
+
+  it('★ resumeFromSaved 先停干净再从断点起播', () => {
+    const store = fakeStorage({ [listenKey('book-1')]: '{"page":3,"chunk":1}' });
+    const t = setup(OK_PLAN, { page: 3, storage: store });
+    t.controller.resumeFromSaved();
+    assert.ok(t.log.includes('local:stop'));
+    assert.deepEqual(t.local.plays[0].chunks, ['第二句。']);
+  });
+
+  it('★ 本机引擎真跑：每块开始报进度，播完报 chunks.length 哨兵', () => {
+    const seen = [];
+    const spoken = [];
+    const synth = { speak: (utter) => { spoken.push(utter.text); utter.onend?.(); } };
+    const engine = createLocalEngine({ synth, makeUtterance: chunk => ({ text: chunk }) });
+    // 与控制器同一条接线：onProgress 作为 play 选项传入
+    engine.play(['A', 'B'], {
+      voice: { name: 'Tingting' }, speed: 1, onProgress: index => seen.push(index),
+    });
+    assert.deepEqual(spoken, ['A', 'B']);
+    assert.deepEqual(seen, [0, 1, 2]);
+  });
+
+  it('★ 云端播放器真跑：出声后才报进度，播完报哨兵', async () => {
+    const originals = { create: URL.createObjectURL, revoke: URL.revokeObjectURL };
+    URL.createObjectURL = () => 'blob:fake';
+    URL.revokeObjectURL = () => {};
+    let ended = null;
+    const audio = {
+      pause() {}, removeAttribute() {}, load() {},
+      addEventListener: (event, fn) => { if (event === 'ended') ended = fn; },
+      play: async () => {}, src: '',
+    };
+    const seen = [];
+    try {
+      const player = createCloudPlayer({
+        createAudio: () => audio,
+        fetchAudio: async () => ({}),
+      });
+      player.play(['A'], { voice: 'claire', speed: 1, onProgress: index => seen.push(index) });
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual(seen, [0], '音频真正开始播才记断点');
+      ended();
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual(seen, [0, 1], '播完报 chunks.length 哨兵');
+    } finally {
+      URL.createObjectURL = originals.create;
+      URL.revokeObjectURL = originals.revoke;
+    }
+  });
+});
+
+describe('A1 · 听完自动翻页并连播', () => {
+  it('自动连播开关默认开，可关可重开', () => {
+    const store = fakeStorage();
+    assert.equal(readAutoNext(store), true);
+    writeAutoNext(store, false);
+    assert.equal(readAutoNext(store), false);
+    assert.equal(store.getItem(AUTO_NEXT_KEY), '0');
+    writeAutoNext(store, true);
+    assert.equal(readAutoNext(store), true);
+  });
+
+  it('★ 只在自然播完哨兵触发 onFinished；stop / 换节都不触发', () => {
+    const finished = [];
+    const t = setup(OK_PLAN, { onFinished: page => finished.push(page) });
+    t.controller.toggle();
+    const onProgress = t.local.plays[0].options.onProgress;
+    onProgress(0);
+    assert.deepEqual(finished, [], '念到一半不算播完');
+    t.controller.stop();
+    assert.deepEqual(finished, [], '手动停播不算播完');
+    t.controller.toggle();
+    t.local.plays[1].options.onProgress(2);
+    assert.deepEqual(finished, [3], '播完哨兵才报当前节号');
+  });
+
+  it('★ 中途失败只回到 idle、不触发自动连播', () => {
+    const finished = [];
+    const t = setup(OK_PLAN, { onFinished: page => finished.push(page) });
+    t.controller.toggle();
+    t.local.plays[0].options.onProgress(0);
+    t.controller.finish(); // 引擎 onError 走的就是这条，不发播完哨兵
+    assert.deepEqual(finished, []);
   });
 });

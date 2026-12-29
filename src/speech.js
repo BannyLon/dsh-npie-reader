@@ -16,11 +16,13 @@
  * 两个引擎。
  *
  * `system` = 本机 `speechSynthesis`（免费、离线、机械）；`siliconflow` = 云端
- * 神经语音（按字节计费、需要 API Key、自然）。
+ * 神经语音（按字节计费、需要 API Key、自然）；`neutts` = 用户本机自装的
+ * NeuTTS Mini 1（免费、离线、神经语音，需自行装一次 Python 包与模型）。
  */
 export const SPEECH_ENGINES = {
   system: '本机语音',
   siliconflow: '硅基流动',
+  neutts: '本地 NeuTTS',
 };
 
 /**
@@ -33,6 +35,36 @@ export const SPEECH_ENGINES = {
  */
 export const LOCAL_PREFIX = 'local:';
 export const CLOUD_PREFIX = 'cloud:';
+export const NEUTTS_PREFIX = 'neutts:';
+
+/**
+ * NeuTTS Mini 1 的中文内置音色（官方 VOICES.md 的 `wei` / `mei` / `hao`）。
+ * ★ 不虚构「温柔 / 磁性」这类形容：这三个仅是性别不同，音色差异要用户自己试听。
+ */
+export const NEUTTS_VOICES = [
+  { id: 'mei', label: '女声', gender: 'female' },
+  { id: 'wei', label: '男声', gender: 'male' },
+  { id: 'hao', label: '男声', gender: 'male' },
+];
+export const NEUTTS_VOICE_DEFAULT = 'mei';
+
+/** 合法 NeuTTS 音色 id 集合。 */
+export function isNeuttsVoice(id) {
+  return NEUTTS_VOICES.some((voice) => voice.id === id);
+}
+
+/** 非法值落到默认音色，与 `normalizeSiliconVoice` 同构。 */
+export function normalizeNeuttsVoice(id) {
+  return isNeuttsVoice(id) ? id : NEUTTS_VOICE_DEFAULT;
+}
+
+/**
+ * 走宿主 `/speech/synth` 的引擎（与浏览器 `speechSynthesis` 相对）。
+ * ★ 新增本地引擎时所有客户端判定都靠这一个函数，避免「听本节能播、导出 MP3 却报没配 Key」。
+ */
+export function isHostSpeechEngine(engine) {
+  return engine === 'siliconflow' || engine === 'neutts';
+}
 
 /**
  * 朗读路由的前缀。
@@ -125,11 +157,12 @@ export function normalizeSpeechSpeed(value) {
 /**
  * 下拉项 value 的**唯一**构造处。
  *
- * @param {'system' | 'siliconflow'} engine
- * @param {string} voice 本机语音名 / 硅基流动音色 id
+ * @param {'system' | 'siliconflow' | 'neutts'} engine
+ * @param {string} voice 本机语音名 / 硅基流动音色 id / NeuTTS 音色 id
  */
 export function speechVoiceValue(engine, voice) {
-  const prefix = engine === 'siliconflow' ? CLOUD_PREFIX : LOCAL_PREFIX;
+  const prefix = engine === 'siliconflow' ? CLOUD_PREFIX
+    : engine === 'neutts' ? NEUTTS_PREFIX : LOCAL_PREFIX;
   return `${prefix}${String(voice ?? '')}`;
 }
 
@@ -141,12 +174,15 @@ export function speechVoiceValue(engine, voice) {
  *   而界面上看不出任何异常 —— 他会以为「怎么又变回那个难听的了」。
  *
  * @param {string} value
- * @returns {{ engine: 'system' | 'siliconflow', voice: string }}
+ * @returns {{ engine: 'system' | 'siliconflow' | 'neutts', voice: string }}
  */
 export function parseSpeechVoice(value) {
   const raw = String(value ?? '');
   if (raw.startsWith(CLOUD_PREFIX)) {
     return { engine: 'siliconflow', voice: normalizeSiliconVoice(raw.slice(CLOUD_PREFIX.length)) };
+  }
+  if (raw.startsWith(NEUTTS_PREFIX)) {
+    return { engine: 'neutts', voice: normalizeNeuttsVoice(raw.slice(NEUTTS_PREFIX.length)) };
   }
   if (raw.startsWith(LOCAL_PREFIX)) return { engine: 'system', voice: raw.slice(LOCAL_PREFIX.length) };
   return { engine: 'system', voice: raw };

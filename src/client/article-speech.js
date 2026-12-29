@@ -1,5 +1,5 @@
 import { applyPronunciation } from '../speech-pronunciation.js';
-import { SILICON_VOICES, parseSpeechVoice, speechVoiceValue } from '../speech.js';
+import { NEUTTS_VOICES, SILICON_VOICES, parseSpeechVoice, speechVoiceValue } from '../speech.js';
 
 /**
  * 朗读（Read aloud）的两条纯逻辑。
@@ -337,7 +337,13 @@ export function speechVoiceGroups({ voices = [], cloud = null } = {}) {
       value: speechVoiceValue('siliconflow', item.id),
       label: `${item.label} · 云端`,
     }));
-  return { local, remote };
+  // ★ 本地 NeuTTS 与云端同属「神经语音」，装好后排在云端前面（免费、离线）
+  const neutts = (cloud?.neutts?.ready === true ? (cloud.neutts.voices ?? NEUTTS_VOICES) : [])
+    .map((item) => ({
+      value: speechVoiceValue('neutts', item.id),
+      label: `${item.label} · 本地 NeuTTS`,
+    }));
+  return { local, remote, neutts };
 }
 
 /**
@@ -352,6 +358,9 @@ export function activeSpeechVoiceValue({ value = '', voices = [], cloud = null }
   const parsed = parseSpeechVoice(value);
   if (parsed.engine === 'siliconflow') {
     return cloud?.configured === true ? speechVoiceValue('siliconflow', parsed.voice) : '';
+  }
+  if (parsed.engine === 'neutts') {
+    return cloud?.neutts?.ready === true ? speechVoiceValue('neutts', parsed.voice) : '';
   }
   const picked = pickVoice(voices, parsed.voice)?.name ?? '';
   return picked === '' ? '' : speechVoiceValue('system', picked);

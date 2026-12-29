@@ -307,6 +307,8 @@ export function BookEbook({
   const [peek, setPeek] = useState(false);
   const [fabOpen, setFabOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  /** 页眉「去继续」或自动连播的目标节：等跳节 + 正文到位，再自动起播。 */
+  const [resumeTarget, setResumeTarget] = useState(null);
 
   /** 这本书的全部划线 / 笔记。服务端（宿主）是唯一真相，这里只存它回来的那份。 */
   const [annotations, setAnnotations] = useState([]);
@@ -1218,7 +1220,21 @@ export function BookEbook({
    */
   const ebookSpeech = useEbookSpeech({
     bookId: book.id, page, text: sectionText, total, notify,
+    onAutoNext: (next) => { setResumeTarget(next); go(next); },
   });
+  /**
+   * ★ 一键续听 / 听完自动连播：跳到目标节之后，必须等这一节正文真的到位
+   *   （`section.n === page`）再起播，否则会把上一节的正文念出来。
+   *   `resumeTarget` 记的是目标节号，不是「有没有待办」—— 用户中途手动翻到别的节
+   *   时条件不成立，不会误播。
+   */
+  const resumeFromSaved = ebookSpeech.resumeFromSaved;
+  useEffect(() => {
+    if (resumeTarget === null || status !== 'ready') return;
+    if (page !== resumeTarget || section?.n !== page) return;
+    setResumeTarget(null);
+    resumeFromSaved();
+  }, [resumeTarget, status, page, section, resumeFromSaved]);
   /** 导出也只认当前这一节：没有「全书」入口，字数上限在共用层的计划里把着。 */
   const ebookExport = useEbookExport({
     bookId: book.id, page, text: sectionText, title: book.title, notify,
@@ -1547,6 +1563,18 @@ export function BookEbook({
               <header className="npr-ebook-head">
                 {chapterTitle !== '' && (
                   <span className="npr-ebook-head-chapter" title={chapterTitle}>{chapterTitle}</span>
+                )}
+                {/* ★ 一键回到上次听的那一节并从断点接着念。听位和读位分开存，
+                    所以重开书仍停在上次**看**的页；即使读位与听位同节，只要
+                    节内还有断点，入口照样出现。页眉本身始终渲染，按钮显示与否
+                    不会让纸面上边沿跳 34px，也不挤进已经 9 槽的 FAB。 */}
+                {status !== 'error' && total > 0 && ebookSpeech.listenPage > 0
+                  && (ebookSpeech.listenPage !== page || ebookSpeech.listenProgress.chunk > 0) && (
+                  <button type="button" className="npr-ebook-resume"
+                    title={`上次听到第 ${ebookSpeech.listenPage} 节${ebookSpeech.listenProgress.chunk > 0 ? `第 ${ebookSpeech.listenProgress.chunk + 1} 段` : ''}，点一下从那里继续听`}
+                    onClick={() => { setResumeTarget(ebookSpeech.listenPage); go(ebookSpeech.listenPage); }}>
+                    上次听到第 {ebookSpeech.listenPage} 节{ebookSpeech.listenProgress.chunk > 0 ? ` · 第 ${ebookSpeech.listenProgress.chunk + 1} 段` : ''} · 去继续
+                  </button>
                 )}
               </header>
             )}
