@@ -106,10 +106,10 @@ before(async () => {
 
 after(() => rm(sandbox, { recursive: true, force: true }));
 
-function runGuard() {
+function runGuard(hostRoot = host) {
   const result = spawnSync(process.execPath, [join(copy, 'scripts', 'check-host-contract.mjs')], {
     encoding: 'utf8',
-    env: { ...process.env, DSH_INSTALL_ROOT: host },
+    env: { ...process.env, DSH_INSTALL_ROOT: hostRoot },
   });
   return { code: result.status, output: `${result.stdout}${result.stderr}` };
 }
@@ -311,4 +311,62 @@ describe('check-host-contract guard', () => {
       await restore();
     }
   });
+
+  // ---- 0.4.1 桌面端发布形态：app.asar 里一个 .d.ts 都没有，只剩 src/ -------------
+
+  it('desktop-shaped host tree without .d.ts: falls back to src/client instead of a false red', async () => {
+    const { hostRoot } = await buildSrcOnlyHost();
+    try {
+      const { code, output } = runGuard(hostRoot);
+      assert.equal(code, 0, output);
+      assert.match(output, /插槽契约：用到 5 个插槽名，全部有权威归属/);
+      assert.match(output, /回退读 src\/client 语料/, 'OK 文案要注明语料来自 src，不能让人以为 .d.ts 判据生效了');
+    } finally {
+      await rm(hostRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('src fallback still has teeth: a slot renamed in src/client/contract/slots.ts is caught', async () => {
+    const { hostRoot, sidebarSlots } = await buildSrcOnlyHost();
+    try {
+      const restore = await mutate(sidebarSlots, "'sidebar.panellist'", "'sidebar.renamed'");
+      try {
+        const { code, output } = runGuard(hostRoot);
+        assert.equal(code, 1, output);
+        assert.match(output, /插槽 "sidebar\.panellist" 既不在宿主的 SlotMap 声明里/);
+      } finally {
+        await restore();
+      }
+    } finally {
+      await rm(hostRoot, { recursive: true, force: true });
+    }
+  });
 });
+
+/**
+ * 造一棵「桌面端 0.4.1 形状」的宿主树：从正常假宿主复制后删掉全部 `lib/types`，
+ * 把三个插槽声明按各包 `src/client` 的真实位置写成 `.ts`。
+ */
+async function buildSrcOnlyHost() {
+  const hostRoot = join(sandbox, 'host-src');
+  await rm(hostRoot, { recursive: true, force: true });
+  await cp(host, hostRoot, { recursive: true });
+  const scope = join(hostRoot, 'node_modules', '@deepseek-ai');
+  const layout = join(scope, 'dsh-client-ui-layout');
+  const sidebar = join(scope, 'dsh-client-ui-sidebar');
+  const conversation = join(scope, 'dsh-client-ui-conversation');
+  for (const dir of [layout, sidebar, conversation]) {
+    await rm(join(dir, 'lib', 'types'), { recursive: true, force: true });
+  }
+  await mkdir(join(layout, 'src', 'client'), { recursive: true });
+  await mkdir(join(sidebar, 'src', 'client', 'contract'), { recursive: true });
+  await mkdir(join(conversation, 'src', 'client', 'contract'), { recursive: true });
+  await writeFile(join(layout, 'src', 'client', 'index.ts'), slotMapSource(['main']));
+  const sidebarSlots = join(sidebar, 'src', 'client', 'contract', 'slots.ts');
+  await writeFile(sidebarSlots, slotMapSource(['sidebar.panellist']));
+  await writeFile(
+    join(conversation, 'src', 'client', 'contract', 'slots.ts'),
+    slotMapSource(['conversation.session', 'conversation.content']),
+  );
+  return { hostRoot, sidebarSlots };
+}

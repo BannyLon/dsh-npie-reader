@@ -18,8 +18,10 @@
  *   **把组件真跑一遍**，从 `renderFactorySlot` 的实参里读；处理函数本身也单独真调。
  *
  * ★ 为什么对着宿主契约再断一次：只断「插件传了这个键」还不够 —— 宿主可能把它改成
- *   可选、或者改成另一个名字。所以另一半判据读宿主自己的 `slots.d.ts`，确认
- *   「必填」这件事仍然成立（宿主改成可选时，这条用例会跟着变绿，不必改测试）。
+ *   可选、或者改成另一个名字。所以另一半判据读宿主自己的契约声明（0.4.0 的
+ *   `lib/types/client/contract/slots.d.ts`，0.4.1 桌面端无 `.d.ts` 时回退
+ *   `src/client/contract/slots.ts`），确认「必填」这件事仍然成立（宿主改成可选时，
+ *   这条用例会跟着变绿，不必改测试）。
  */
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync } from 'node:fs';
@@ -27,6 +29,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, it } from 'node:test';
 import * as esbuild from 'esbuild';
+import { resolveClientContractFile } from '../scripts/host-contract-corpus.mjs';
 import { hostPackageDir, resolveInstallRoot } from './helpers/host-tree.mjs';
 
 const pluginRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -97,11 +100,19 @@ function captureFactoryCalls(NativeConversation, {
   return calls;
 }
 
-/** 宿主契约里 `onWorkspaceSelected` 现在是不是必填。 */
+/**
+ * 宿主契约里 `onWorkspaceSelected` 现在是不是必填。
+ *
+ * ★ 读的是宿主契约声明本身（`ConversationContentInputProps`），不是字符串 grep。
+ *   文件定位走 `resolveClientContractFile`：0.4.0 CLI 树带 `.d.ts`，0.4.1 桌面端
+ *   asar 裁掉了类型声明、只留 `src/client/contract/slots.ts` —— 两条路径的
+ *   `interface` 正文形状一致。写死 `.d.ts` 会在桌面端树上直接 ENOENT（假红）。
+ */
 function hostRequiresOnWorkspaceSelected() {
   const dir = hostPackageDir('dsh-client-ui-conversation');
   if (!dir) return undefined;
-  const file = join(dir, 'lib', 'types', 'client', 'contract', 'slots.d.ts');
+  const file = resolveClientContractFile(dir, 'contract/slots');
+  assert.ok(file, `宿主包里找不到 conversation 契约声明（lib/types 与 src/client 两处都没有）：${dir}`);
   const source = readFileSync(file, 'utf8');
   const start = source.indexOf('interface ConversationContentInputProps');
   assert.ok(start >= 0, `宿主契约里找不到 ConversationContentInputProps：${file}`);

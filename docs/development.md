@@ -102,6 +102,9 @@ node scripts/prune-catalog.mjs --apply       # 按计划裁剪内置目录（先
 
 1. **插槽名** —— 注册到宿主从未声明的插槽，`ctx.slots.inject` 只是永远等不到声明，贡献**无声消失**。
    判据是宿主安装树里 `interface SlotMap` / `interface SlotFactoryMap` 的声明正文，不是字符串 grep。
+   桌面端 0.4.1 的 `app.asar` 裁掉了全部 `.d.ts`（只留 `src/`）⇒ 类型声明语料整体为空时，
+   回退读各包 `src/client/**/*.ts(x)`（`scripts/host-contract-corpus.mjs`，与
+   `test/native-conversation-contract.test.mjs` 共用同一份定位判据；有 `.d.ts` 时仍只读 `.d.ts`，不混读）。
 2. **宿主 DOM 锚点 / CSS Module 类名片段** —— 选择器写错一个字，规则静默不生效。
 3. **`dsh.client.inject` 预加载清单** —— 包名拼错 ⇒ 某个能力时有时无。
 4. **版本声明纪律** —— `peerDependencies` 不得含 `@deepseek-ai/dsh-*`；`engines.dsh`（**顶层**，不是
@@ -135,10 +138,14 @@ node scripts/prune-catalog.mjs --apply       # 按计划裁剪内置目录（先
 8. **Host 半区依赖** —— 静态导入未声明的 `@deepseek-ai/*` 包，真机上整个插件 `failed to import`
    （测试若用 esbuild 替身，会把这种错误伪装成绿灯）。
 
-守卫的**牙**由 `test/contract-guard.test.mjs` 证明：它自建一棵最小假宿主树，用 14 条变异逐条制造守卫
-声称能抓到的错误（**含宿主侧变异** —— 把插槽声明删掉、把令牌删掉、把锚点改名），要求守卫确实以 1 退出。
+守卫的**牙**由 `test/contract-guard.test.mjs` 证明：它自建一棵最小假宿主树，用 16 条变异逐条制造守卫
+声称能抓到的错误（**含宿主侧变异** —— 把插槽声明删掉、把令牌删掉、把锚点改名；其中两条覆盖
+0.4.1 桌面端无 `.d.ts` 的形态：回退读 `src/client` 必须 0 ERROR，把 `src` 里的插槽改名必须判红），
+要求守卫确实以 1 退出。
 
 > `--strict` 下「跳过项」也算失败。找不到宿主安装树时用 `DSH_INSTALL_ROOT=<path>` 指定。
+> 验证桌面端版本时，把 `app.asar` 解包到临时目录后把 `DSH_INSTALL_ROOT` 指向**解包根目录**
+> （其 `node_modules/@deepseek-ai/*` 即宿主包；注意它没有 `.d.ts`，靠上面的 `src/client` 回退）。
 
 ### 打包守卫（`scripts/check-pack.mjs`）
 
