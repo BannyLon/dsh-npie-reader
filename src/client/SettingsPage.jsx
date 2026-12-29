@@ -434,7 +434,7 @@ export function SettingsPage({ api, onClose, notify, onSubscriptionsChanged, ini
             />
           </section>}
           {tab === 'speech' && <section aria-label="朗读设置">
-            <div className="npr-settings-intro"><h2>朗读</h2><p>本机语音免费、离线，但机械；云端神经语音自然得多，按字数计费。</p></div>
+            <div className="npr-settings-intro"><h2>朗读</h2><p>本地 NeuTTS 免费离线、声音自然；也能配云端神经语音，或退回系统自带朗读。</p></div>
             <SpeechSettings notify={notify} />
           </section>}
           {tab === 'prompts' && <section aria-label="快捷提示词设置">

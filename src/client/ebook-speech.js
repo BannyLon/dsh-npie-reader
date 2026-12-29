@@ -15,9 +15,13 @@
  * ── 读位 / 听位 ────────────────────────────────────────────────────────
  *   `page` 是**读位**（书架上恢复阅读用），听位单独存在 localStorage 的
  *   `npr.ebookListen.<bookId>`。控制器**从不写读位**：听着第 3 节、眼睛翻到
- *   第 9 节时，读位仍归翻页管，听位记住的是「上次听到第 3 节」。
+ *   第 9 节时，读位仍归翻页管，听位记住的是「上次听到第 3 节第 M 块」。
  *   两者写成同一个值是最容易犯的错（shuting `ReaderView.tsx:384-387` 就犯了：
  *   注释写着互不干扰，代码里两组字段同时赋同一个 progress）。
+ *
+ *   ★ 0.94.x：听位从「只记节号」升级为 `{ page, chunk }`（块序号 0 起）。
+ *     老值「3」按 `{ page: 3, chunk: 0 }` 读；chunk 为 0 时仍写纯整数，
+ *     只有真正记到节内位置才写 JSON —— 向后兼容，也不动 data.json。
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -29,11 +33,22 @@ import {
 import { isPronunciationEnabled } from '../speech-pronunciation.js';
 import {
   SPEECH_API_PREFIX, SPEECH_CLOUD_CHUNK, estimateSpeechCost,
-  normalizeSpeechSpeed, parseSpeechVoice,
+  isHostSpeechEngine, normalizeSpeechSpeed, parseSpeechVoice,
 } from '../speech.js';
 import { createCloudPlayer, fetchCloudAudio } from './speech-engine.js';
 
 export const LISTEN_KEY_PREFIX = 'npr.ebookListen.';
+/** 听完一节自动翻到下一节接着念。默认开；关掉就只播当前一节。 */
+export const AUTO_NEXT_KEY = 'npr.ebookAutoNext';
+
+export function readAutoNext(storage) {
+  const raw = storage?.getItem?.(AUTO_NEXT_KEY);
+  return raw === null || raw === undefined || raw === '' ? true : raw !== '0';
+}
+
+export function writeAutoNext(storage, enabled) {
+  try { storage?.setItem?.(AUTO_NEXT_KEY, enabled ? '1' : '0'); } catch { /* 隐私模式忽略 */ }
+}
 /**
  * 朗读偏好的两个键**定义在 `article-speech.js`**（全插件唯一一份），这里只转发：
  * 设置页 / 阅读页 / 电子书页三处必须读写同一把键。
@@ -142,22 +157,53 @@ export function applySpeechRate({
   if (stopped) controller.stop();
   if (!stopped) return { rate, stopped: false, message: '' };
   const message = `语速已改为「${speechRateLabel(rate)}」，朗读已停。`
-    + '再点「听本节」按新语速从头听这一节'
+    + '再点「听本节」按新语速从上次停下的地方继续听'
     + (cloud ? '——云端会按新语速重新合成，这一段要重新计费。' : '。');
   notify(message);
   return { rate, stopped: true, message };
 }
 
 /**
- * 读听位。坏值 / 越界 / 没有 storage 一律回落到 `fallback`，**不抛**。
- * 老版本没有这个键 ⇒ 自然回落到当前读位，不需要迁移 data.json。
+ * 读听位（节号 + 节内块序号）。坏值 / 越界 / 没有 storage 一律回落到 `fallback`，**不抛**。
+ * 老版本只有纯整数节号 ⇒ `chunk: 0`，不需要迁移 data.json。
  */
+export function parseListenProgress(raw, total = 0, fallback = 1) {
+  const clampPage = (value) => (
+    Number.isInteger(total) && total > 0 && value > total ? fallback : value
+  );
+  const text = String(raw ?? '').trim();
+  if (/^\d+$/.test(text)) {
+    const page = Number(text);
+    return page >= 1 ? { page: clampPage(page), chunk: 0 } : { page: fallback, chunk: 0 };
+  }
+  try {
+    const parsed = JSON.parse(text);
+    const page = Number(parsed?.page);
+    const chunk = Number(parsed?.chunk);
+    if (!Number.isInteger(page) || page < 1) return { page: fallback, chunk: 0 };
+    return {
+      page: clampPage(page),
+      chunk: Number.isInteger(chunk) && chunk > 0 ? chunk : 0,
+    };
+  } catch {
+    return { page: fallback, chunk: 0 };
+  }
+}
+
+/** 兼容旧 API：只取节号。 */
 export function readListenPage(storage, bookId, total, fallback = 1) {
-  const raw = storage?.getItem?.(listenKey(bookId));
-  const value = Number(raw);
-  if (!Number.isInteger(value) || value < 1) return fallback;
-  if (Number.isInteger(total) && total > 0 && value > total) return fallback;
-  return value;
+  return parseListenProgress(storage?.getItem?.(listenKey(bookId)), total, fallback).page;
+}
+
+/** 写听位。chunk 为 0 沿用纯整数格式，只有节内断点才写 JSON。 */
+export function writeListenProgress(storage, bookId, progress) {
+  const page = Number(progress?.page);
+  const chunk = Number(progress?.chunk);
+  if (!Number.isInteger(page) || page < 1) return;
+  const value = Number.isInteger(chunk) && chunk > 0
+    ? JSON.stringify({ page, chunk })
+    : String(page);
+  try { storage?.setItem?.(listenKey(bookId), value); } catch { /* 隐私模式下写不了，不影响听 */ }
 }
 
 /**
@@ -167,18 +213,22 @@ export function readListenPage(storage, bookId, total, fallback = 1) {
  *   `error !== ''` 时调用方必须把原话递给用户（**不许 `catch(() => undefined)` 吞掉**）。
  */
 export function ebookSpeechPlan(text, {
-  voiceValue = '', rate = 1, cloudConfigured = false, voices = [],
+  voiceValue = '', rate = 1, cloudConfigured = false, neuttsReady = false, voices = [],
   cloudChunk = SPEECH_CLOUD_CHUNK, localChunk = 600, pronunciation = true,
 } = {}) {
   const parsed = parseSpeechVoice(voiceValue);
   const speed = normalizeSpeechSpeed(rate);
   const source = String(text ?? '');
 
-  if (parsed.engine === 'siliconflow') {
-    // 没配 Key 时不许悄悄退回本机语音：用户选的就是那个音色，换掉等于骗他。
-    if (!cloudConfigured) {
+  // 走宿主 /synth 的两条引擎共用一次切块；没准备好时不许悄悄退回本机语音，
+  // 用户选的就是那个音色，换掉等于骗他。
+  if (isHostSpeechEngine(parsed.engine)) {
+    const ready = parsed.engine === 'neutts' ? neuttsReady : cloudConfigured;
+    if (!ready) {
       return { engine: 'cloud', voice: null, speed, chunks: [],
-        error: '云端朗读还没填 API Key。到「设置 → 朗读」里填一个硅基流动的 Key。' };
+        error: parsed.engine === 'neutts'
+          ? '本地 NeuTTS 还没装好。到「设置 → 朗读 → 本地 NeuTTS」看安装步骤。'
+          : '云端朗读还没填 API Key。到「设置 → 朗读」里填一个硅基流动的 Key。' };
     }
     const chunks = speechChunksForReading(source, cloudChunk, pronunciation);
     if (chunks.length === 0) {
@@ -211,12 +261,18 @@ export function ebookSpeechPlan(text, {
 export function createLocalEngine({ synth, makeUtterance, onState = () => {}, onError = () => {} }) {
   let run = null;
   return {
-    play(chunks, { voice, speed }) {
+    play(chunks, { voice, speed, onProgress }) {
       const token = { cancelled: false };
       run = token;
       const speakAt = (at) => {
         if (token.cancelled) return;
-        if (at >= chunks.length) { run = null; onState('idle'); return; }
+        if (at >= chunks.length) {
+          // 哨兵：这一节念完了。调用方据此把节内断点归零。
+          onProgress?.(chunks.length);
+          run = null;
+          onState('idle');
+          return;
+        }
         let utter;
         try { utter = makeUtterance(chunks[at]); } catch (error) { run = null; onError(error); return; }
         utter.lang = voice?.lang ?? 'zh-CN';
@@ -242,6 +298,7 @@ export function createLocalEngine({ synth, makeUtterance, onState = () => {}, on
           // 让出一拍再念下一块：在 error 回调里同步 speak 常被浏览器丢掉
           globalThis.setTimeout(() => speakAt(at + 1), 0);
         };
+        onProgress?.(at);
         synth.speak(utter);
       };
       speakAt(0);
@@ -265,7 +322,7 @@ export function createLocalEngine({ synth, makeUtterance, onState = () => {}, on
  * @param options.notify  - `(message, isError) => void`，错误文案的唯一出口。
  */
 export function createEbookSpeech({
-  getText, planOf, notify = () => {}, onState = () => {},
+  getText, planOf, notify = () => {}, onState = () => {}, onFinished = () => {},
   cloud = null, local = null, storage = null, bookId = '',
   getPage = () => 1, onListenPage = () => {},
   setTimer = globalThis.setTimeout, clearTimer = globalThis.clearTimeout,
@@ -313,13 +370,33 @@ export function createEbookSpeech({
     stop();
     engine = plan.engine;
 
-    // ★ 只写听位，不写读位。听位记的是「开始听的是哪一节」，翻页不会改它。
+    // ★ 只写听位，不写读位。听位记「第几节 + 第几块」，翻页不会改它。
+    //   同一节再来听时从保存的那一块起播；换了一节则从 0 开始。
     const heard = getPage();
-    onListenPage(heard);
-    try { storage?.setItem?.(listenKey(bookId), String(heard)); } catch { /* 隐私模式下写不了，不影响听 */ }
+    const saved = parseListenProgress(storage?.getItem?.(listenKey(bookId)), 0, heard);
+    const startChunk = saved.page === heard
+      ? Math.min(saved.chunk, Math.max(0, plan.chunks.length - 1))
+      : 0;
+    const remaining = startChunk > 0 ? plan.chunks.slice(startChunk) : plan.chunks;
+    // 播放器回传 remaining 内的下标，换算回整节的绝对块号落盘。
+    // `absolute >= chunks.length` 是「这一节念完了」的哨兵 ⇒ 块号归零，下次从头听。
+    const onProgress = (localIndex) => {
+      const absolute = startChunk + localIndex;
+      const done = absolute >= plan.chunks.length;
+      const chunk = done ? 0 : absolute;
+      writeListenProgress(storage, bookId, { page: heard, chunk });
+      onListenPage(heard, chunk);
+      // ★ 只有播放器自然播完的哨兵才会走到这里：stop / fail / 换节 / 定时
+      //   都不发这个信号，所以自动连播不会被误触发。
+      if (done) onFinished(heard);
+    };
+    writeListenProgress(storage, bookId, { page: heard, chunk: startChunk });
+    onListenPage(heard, startChunk);
 
     setState('playing');
-    try { player.play(plan.chunks, { voice: plan.voice, speed: plan.speed }); } catch (error) {
+    try {
+      player.play(remaining, { voice: plan.voice, speed: plan.speed, onProgress });
+    } catch (error) {
       fail(error?.message ?? String(error));
     }
   }
@@ -358,8 +435,15 @@ export function createEbookSpeech({
 
   function dispose() { disposed = true; clearSleepTimer(); stop(); }
 
+  /** 一键续听：先停干净，再从存下的节内断点起播。 */
+  function resumeFromSaved() {
+    if (disposed) return;
+    stop();
+    toggle();
+  }
+
   return {
-    toggle, stop, finish, dispose, setSleep,
+    toggle, stop, finish, dispose, setSleep, resumeFromSaved,
     get phase() { return phase; },
     get engine() { return engine; },
     get sleepMinutes() { return sleepMinutes; },
@@ -370,17 +454,24 @@ export function createEbookSpeech({
  * React 薄封装：把设置、云端可用性、两种引擎接到状态机上，并负责**该停就停**。
  *
  * ★ 停播的三道门（缺一道就会「人已经翻走了，声音还在念上一节」）：
- *   ① 换节 / 换书；② 切到别的标签页（visibilitychange）；③ 组件卸载。
+ *   ① 换节 / 换书；② 切到别的标签页（visibilitychange，**仅本机语音**）；③ 组件卸载。
  *   只做 ③ 时，桌面端切 tab 不卸载组件，声音会一直响。
+ *   ★ 按引擎分（0.94.0）：本机语音走 `speechSynthesis`，Electron 失焦后不可靠，
+ *     切走照旧停；本地 NeuTTS / 云端走 `<audio>`，失焦不影响音频输出，切走继续播
+ *     —— 听书本来就是「切去干别的事，耳朵接着听」。
  */
-export function useEbookSpeech({ bookId, page, text, total = 0, notify = () => {} }) {
+export function useEbookSpeech({
+  bookId, page, text, total = 0, notify = () => {}, onAutoNext = () => {},
+}) {
   const storage = typeof globalThis.localStorage === 'undefined' ? null : globalThis.localStorage;
   const [phase, setPhase] = useState('idle');
-  const [cloudOk, setCloudOk] = useState(false);
+  const [cloudConfigured, setCloudConfigured] = useState(false);
+  const [neuttsReady, setNeuttsReady] = useState(false);
   const [voices, setVoices] = useState(() => globalThis.speechSynthesis?.getVoices?.() ?? []);
-  const [listenPage, setListenPage] = useState(
-    () => readListenPage(storage, bookId, total, page),
+  const [listenProgress, setListenProgress] = useState(
+    () => parseListenProgress(storage?.getItem?.(listenKey(bookId)), total, page),
   );
+  const listenPage = listenProgress.page;
   /** 定时关闭的档位（分钟）。0 = 没开。不持久化：这是「这一次」的意图。 */
   const [sleepMinutes, setSleepMinutes] = useState(0);
   /**
@@ -393,8 +484,14 @@ export function useEbookSpeech({ bookId, page, text, total = 0, notify = () => {
 
   // ★ 所有会被一次性闭包捕获的值都走 ref：点击那一刻创建的控制器不该锁死旧语速 /
   //   旧音色 / 旧正文，否则「播放中改语速没反应」「翻了页还在念旧节」。
-  const latest = useRef({ text, page, total, cloudOk, voices });
-  latest.current = { text, page, total, cloudOk, voices };
+  const latest = useRef({
+    text, page, total, cloudConfigured, neuttsReady, voices, onAutoNext,
+    autoNext: readAutoNext(storage),
+  });
+  latest.current = {
+    text, page, total, cloudConfigured, neuttsReady, voices, onAutoNext,
+    autoNext: readAutoNext(storage),
+  };
   const controllerRef = useRef(null);
   const cloudRef = useRef(null);
   const localRef = useRef(null);
@@ -404,8 +501,16 @@ export function useEbookSpeech({ bookId, page, text, total = 0, notify = () => {
     const load = () => {
       fetch(`${SPEECH_API_PREFIX}/config`, { cache: 'no-store' })
         .then(response => (response.ok ? response.json() : null))
-        .then(body => { if (!cancelled) setCloudOk(body?.configured === true); })
-        .catch(() => { if (!cancelled) setCloudOk(false); });
+        .then(body => {
+          if (cancelled) return;
+          setCloudConfigured(body?.configured === true);
+          setNeuttsReady(body?.neutts?.ready === true);
+        })
+        .catch(() => {
+          if (cancelled) return;
+          setCloudConfigured(false);
+          setNeuttsReady(false);
+        });
     };
     load();
     globalThis.addEventListener?.('npr-settings-changed', load);
@@ -435,7 +540,10 @@ export function useEbookSpeech({ bookId, page, text, total = 0, notify = () => {
     }
     if (typeof Audio !== 'undefined') {
       cloudRef.current = createCloudPlayer({
-        fetchAudio: (chunk, options) => fetchCloudAudio(SPEECH_API_PREFIX, chunk, options),
+        fetchAudio: (chunk, options) => fetchCloudAudio(SPEECH_API_PREFIX, chunk, {
+          ...options,
+          engine: parseSpeechVoice(storage?.getItem?.(SPEECH_VOICE_KEY) ?? '').engine,
+        }),
         onState: (next) => { if (next === 'idle') controllerRef.current?.finish(); },
         onError: (error) => { controllerRef.current?.finish(); notify(error.message, true); },
       });
@@ -447,18 +555,23 @@ export function useEbookSpeech({ bookId, page, text, total = 0, notify = () => {
         voiceValue: storage?.getItem?.(SPEECH_VOICE_KEY) ?? '',
         // ★ 与按钮标签同一个读者：`readSpeechRate` 会把不在档位里的值归到「正常」。
         rate: readSpeechRate(storage),
-        cloudConfigured: latest.current.cloudOk,
+        cloudConfigured: latest.current.cloudConfigured,
+        neuttsReady: latest.current.neuttsReady,
         voices: latest.current.voices,
         pronunciation: isPronunciationEnabled(storage),
       }),
       notify,
       onState: setPhase,
+      onFinished: (heard) => {
+        const { autoNext, total: count, onAutoNext: next } = latest.current;
+        if (autoNext && Number.isInteger(count) && count > 0 && heard < count) next(heard + 1);
+      },
       cloud: cloudRef.current,
       local: localRef.current,
       storage,
       bookId,
       getPage: () => latest.current.page,
-      onListenPage: setListenPage,
+      onListenPage: (heard, chunk = 0) => setListenProgress({ page: heard, chunk }),
     });
     return controllerRef.current;
   }, [bookId, notify, storage]);
@@ -498,8 +611,8 @@ export function useEbookSpeech({ bookId, page, text, total = 0, notify = () => {
       next,
       storage,
       controller: controllerRef.current,
-      cloud: latest.current.cloudOk
-        && parseSpeechVoice(storage?.getItem?.(SPEECH_VOICE_KEY) ?? '').engine === 'siliconflow',
+      cloud: isHostSpeechEngine(parseSpeechVoice(storage?.getItem?.(SPEECH_VOICE_KEY) ?? '').engine)
+        && (latest.current.cloudConfigured || latest.current.neuttsReady),
       notify,
     });
     setSpeechRateState(result.rate);
@@ -519,18 +632,25 @@ export function useEbookSpeech({ bookId, page, text, total = 0, notify = () => {
    * ★ 依赖里刻意**没有 page**：听位记的是「开始听的那一节」，翻页不该改它。
    */
   useEffect(() => {
-    setListenPage(readListenPage(storage, bookId, total, latest.current.page));
+    setListenProgress(parseListenProgress(
+      storage?.getItem?.(listenKey(bookId)), total, latest.current.page,
+    ));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bookId, total, storage]);
 
   // ① 换节 / 换书：声音必须停在旧节上，不能跟着页面一起「念错」。
   useEffect(() => { stop(); }, [bookId, page, stop]);
 
-  // ② 切 tab + ③ 卸载 / 换书。
+  // ② 切 tab（仅本机语音）+ ③ 卸载 / 换书。
   // ★ cleanup 必须依赖 bookId：控制器里存着 bookId，换书不重建的话，听位会被
   //   写进**上一本书**的 localStorage 键 —— 静默串味，比报错更难查。
   useEffect(() => {
-    const onHidden = () => { if (globalThis.document?.hidden === true) stop(); };
+    const onHidden = () => {
+      if (globalThis.document?.hidden !== true) return;
+      const engine = parseSpeechVoice(storage?.getItem?.(SPEECH_VOICE_KEY) ?? '').engine;
+      // ★ 只有 speechSynthesis 需要切走停播；<audio> 引擎后台照常出声。
+      if (engine === 'system') stop();
+    };
     globalThis.document?.addEventListener?.('visibilitychange', onHidden);
     return () => {
       globalThis.document?.removeEventListener?.('visibilitychange', onHidden);
@@ -545,15 +665,25 @@ export function useEbookSpeech({ bookId, page, text, total = 0, notify = () => {
   const hint = useMemo(() => {
     if (phase === 'playing') return '暂停朗读';
     if (phase === 'paused') return '继续朗读';
-    const cloud = cloudOk && parseSpeechVoice(storage?.getItem?.(SPEECH_VOICE_KEY) ?? '').engine === 'siliconflow';
-    if (!cloud) return `听这一节（本机语音，不花钱）· 上次听到第 ${listenPage} 节`;
+    const engine = parseSpeechVoice(storage?.getItem?.(SPEECH_VOICE_KEY) ?? '').engine;
+    const resume = listenProgress.page === page && listenProgress.chunk > 0;
+    const verb = resume ? '继续听' : '听这一节';
+    const at = resume
+      ? `· 上次停在第 ${listenProgress.chunk + 1} 段`
+      : `· 上次听到第 ${listenPage} 节`;
+    if (engine === 'neutts' && neuttsReady) {
+      return `${verb}（本地 NeuTTS，不花钱）${at}`;
+    }
+    const cloud = cloudConfigured && engine === 'siliconflow';
+    if (!cloud) return `${verb}（本机语音，不花钱）${at}`;
     const cost = estimateSpeechCost(text);
     const money = cost < 0.01 ? '不到 1 分钱' : `约 ¥${cost.toFixed(2)}`;
-    return `听这一节（云端${money}）· 上次听到第 ${listenPage} 节`;
-  }, [phase, cloudOk, text, listenPage, storage]);
+    return `${verb}（云端${money}）${at}`;
+  }, [phase, cloudConfigured, neuttsReady, text, listenPage, listenProgress, page, storage]);
 
   return {
-    phase, toggle, stop, sleep, sleepMinutes, listenPage, hint,
-    speechRate, changeRate, rateText: speechRateLabel(speechRate),
+    phase, toggle, stop, sleep, sleepMinutes, listenPage, listenProgress,
+    resumeFromSaved: () => ensureController().resumeFromSaved(),
+    hint, speechRate, changeRate, rateText: speechRateLabel(speechRate),
   };
 }

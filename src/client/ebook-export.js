@@ -17,7 +17,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   SPEECH_API_PREFIX, SPEECH_CLOUD_CHUNK, SILICON_PRICE_PER_KB, SILICON_VOICE_DEFAULT,
-  parseSpeechVoice, normalizeSpeechSpeed,
+  isHostSpeechEngine, parseSpeechVoice, normalizeSpeechSpeed,
 } from '../speech.js';
 import {
   planSpeechExport, exportQuote, concatMp3,
@@ -33,11 +33,11 @@ import { SPEECH_VOICE_KEY, SPEECH_RATE_KEY } from './ebook-speech.js';
  *   那样导出完成后只能报「最多花多少」，报不出「实际花了多少」。
  * ★ 错误文案照样用宿主给的人话（余额不足 / Key 无效），不在这里包一层。
  */
-export async function fetchExportChunk(prefix, text, { voice, speed, signal }) {
+export async function fetchExportChunk(prefix, text, { voice, speed, signal, engine = 'siliconflow' }) {
   const response = await fetch(`${prefix}/synth`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', accept: 'audio/mpeg' },
-    body: JSON.stringify({ text, voice, speed }),
+    body: JSON.stringify({ text, voice, speed, engine }),
     cache: 'no-store',
     signal,
   });
@@ -242,7 +242,7 @@ export function useEbookExport({ bookId, page, text, title, notify = () => {} })
     const load = () => {
       fetch(`${SPEECH_API_PREFIX}/config`, { cache: 'no-store' })
         .then(response => (response.ok ? response.json() : null))
-        .then(body => { if (!cancelled) setCloudOk(body?.configured === true); })
+        .then(body => { if (!cancelled) setCloudOk(body?.synthReady === true || body?.configured === true); })
         .catch(() => { if (!cancelled) setCloudOk(false); });
     };
     load();
@@ -256,10 +256,12 @@ export function useEbookExport({ bookId, page, text, title, notify = () => {} })
       planOf: () => {
         const now = latest.current;
         const parsed = parseSpeechVoice(storage?.getItem?.(SPEECH_VOICE_KEY) ?? '');
-        const voice = parsed.engine === 'siliconflow' ? parsed.voice : SILICON_VOICE_DEFAULT;
+        const host = isHostSpeechEngine(parsed.engine);
+        const voice = host ? parsed.voice : SILICON_VOICE_DEFAULT;
         return {
           ...planSpeechExport(now.text, {
             title: now.title, page: now.page, cloudConfigured: now.cloudOk,
+            free: parsed.engine === 'neutts',
           }),
           text: now.text,
           voice,
@@ -269,7 +271,12 @@ export function useEbookExport({ bookId, page, text, title, notify = () => {} })
       chunkOf: value => speechChunksForReading(
         value, SPEECH_CLOUD_CHUNK, isPronunciationEnabled(storage),
       ),
-      fetchChunk: (chunk, options) => fetchExportChunk(SPEECH_API_PREFIX, chunk, options),
+      fetchChunk: (chunk, options) => fetchExportChunk(SPEECH_API_PREFIX, chunk, {
+        ...options,
+        engine: isHostSpeechEngine(parseSpeechVoice(storage?.getItem?.(SPEECH_VOICE_KEY) ?? '').engine)
+          ? parseSpeechVoice(storage?.getItem?.(SPEECH_VOICE_KEY) ?? '').engine
+          : 'siliconflow',
+      }),
       download: downloadBytes,
       notify,
       onState: (next, info) => { setPhase(next); setProgress(info); },

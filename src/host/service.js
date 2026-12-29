@@ -96,6 +96,7 @@ import { createDiaryStore, diaryDailyDir, diaryPrivateDir, diaryRoot } from './d
 import { createDiaryAssets } from './diary-assets.js';
 import { DIARY_API_PREFIX, makeDiaryRoutes } from './diary-routes.js';
 import { createSpeechSynth } from './speech.js';
+import { createNeuttsSynth, probeNeutts } from './neutts.js';
 import { SPEECH_API_PREFIX, makeSpeechRoutes } from './speech-routes.js';
 import { createPanAuth } from './pan-auth.js';
 import { createLocalReader } from './local-books.js';
@@ -403,6 +404,8 @@ export class RssService {
       getApiKey: () => this.store.data.settings.speechApiKey,
       cacheDir: speechCacheDir(),
       log: message => ctx.logger.info(message),
+      // ★ 本地 NeuTTS 按需懒启动：构造期绝不 spawn Python（让用户先装、后点朗读）
+      neutts: createNeuttsSynth(),
     });
     /**
      * 解读产物的磁盘层。
@@ -760,6 +763,7 @@ export class RssService {
         getApiKey: () => this.store.data.settings.speechApiKey,
         setApiKey: key => this.setSpeechApiKey(key),
         log: message => ctx.logger.info(message),
+        neuttsProbe: probeNeutts,
       }).map(route => scope.webServer.register(route)));
       ctx.logger.info(`dsh-npie-reader: 朗读路由已挂载 ${SPEECH_API_PREFIX}`);
       /**

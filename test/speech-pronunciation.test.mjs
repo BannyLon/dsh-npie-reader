@@ -211,10 +211,13 @@ describe('A4 · 缓存键链路：送合成的文本就是键里的 text', () =>
   });
 
   it('宿主的缓存键直接用收到 text，且没有对 text 做二次变换', () => {
-    assert.match(hostSpeechSource, /const key = cacheKeyOf\(\{ model: SILICON_MODEL, voice, speed, text \}\)/);
+    // 0.94.0 起 cacheKeyOf 多带引擎标识（云端与本地 NeuTTS 不共用缓存），
+    // 但 text 仍然原样进键，不做任何发音变换。
+    assert.match(hostSpeechSource, /const key = cacheKeyOf\(\{[\s\S]{0,140}?text,[\s\S]{0,40}?\}\)/);
+    assert.match(hostSpeechSource, /model: engine === 'neutts' \? 'neutts-mini-1' : SILICON_MODEL/);
     assert.doesNotMatch(hostSpeechSource, /applyPronunciation/);
     assert.match(engineSource, /fetchAudio\(target\.chunks\[index\]/);
-    assert.match(engineSource, /body: JSON\.stringify\(\{ text, voice, speed \}\)/);
+    assert.match(engineSource, /body: JSON\.stringify\(\{ text, voice, speed, engine \}\)/);
   });
 
   it('★ 本机引擎真跑：utterance 里的字也是修正后的', () => {

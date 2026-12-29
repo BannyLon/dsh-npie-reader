@@ -2542,6 +2542,8 @@ button.npr-src-row-name.is-editable:hover { color: var(--npr-accent-strong); }
   box-sizing: border-box;
   display: flex;
   align-items: center;
+  justify-content: space-between;
+  gap: 12px;
   width: 100%;
   max-width: var(--npr-ebook-width, 760px);
   height: 34px;
@@ -2560,6 +2562,19 @@ button.npr-src-row-name.is-editable:hover { color: var(--npr-accent-strong); }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* 「上次听到第 N 节 · 去继续」：复用页内提示条按钮的描边胶囊，字号跟随页眉。 */
+.npr-ebook-resume {
+  flex: none;
+  padding: 2px 10px;
+  border: 1px solid var(--npr-border-strong);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--npr-fg);
+  font-size: inherit;
+  letter-spacing: normal;
+  cursor: pointer;
+}
+.npr-ebook-resume:hover { background: var(--npr-hover); }
 
 /* ---- 顶部胶囊：宽度预算（电子书作用域）--------------------------------
    ★ 胶囊本身与 PDF 共用 `.npr-book-chrome` / `.npr-book-pill` 那套样式，这里只补
@@ -5462,8 +5477,15 @@ button.npr-src-row-name.is-editable:hover { color: var(--npr-accent-strong); }
      与墨色的「保存设置」抢注意力；现在与「版心宽度」那组分段器同源。
    ★ 长解释收进 `<details>`：可见的只有「通没通 / 多少钱 / 怎么选」。 */
 
-.npr-speech .npr-set-group { margin-top: 20px; }
+/* 2026-12-29 视觉重排：主任务（挑声音）在前，可选云端退后；
+   组内 8–12px 紧凑、组间 28px 留白，状态与它的动作贴在一起。
+   ★ 依旧只用分组微标 + 细线，不新增卡片、不引入彩色徽章。 */
+.npr-speech .npr-set-group { margin-top: 28px; }
 .npr-speech .npr-set-group:first-of-type { margin-top: 0; }
+.npr-speech .npr-set-group-title {
+  margin-bottom: 10px; font-size: 11px; letter-spacing: .12em;
+  color: color-mix(in srgb, var(--npr-fg) 72%, var(--npr-bg));
+}
 
 /* 分组微标右侧的状态：比标题轻一档，压在细线前面。
    ★ 状态点用「空心 / 实心」而不是红绿：设置页没有语义色，两个主题下
@@ -5472,7 +5494,7 @@ button.npr-src-row-name.is-editable:hover { color: var(--npr-accent-strong); }
      不带点 —— 第一版给所有 state 都画了点，截图里那行像一枚没勾选的单选。 */
 .npr-speech-state {
   flex: none; display: inline-flex; align-items: center; gap: 5px;
-  color: var(--npr-muted); font-size: 10.5px; font-weight: 500; letter-spacing: .02em;
+  color: var(--npr-muted); font-size: 11px; font-weight: 500; letter-spacing: .02em;
 }
 .npr-speech-state.is-on,
 .npr-speech-state.is-off { gap: 6px; }
@@ -5484,10 +5506,33 @@ button.npr-src-row-name.is-editable:hover { color: var(--npr-accent-strong); }
 .npr-speech-state.is-on { color: var(--npr-fg); }
 .npr-speech-state.is-on::before { border: 0; background: var(--npr-fg); }
 
+/* 本地引擎状态条：状态与「重新检测」同排、两端对齐。
+   ★ 已就绪时给状态一层极淡的墨色底：这是这一屏唯一有「准备妥当」实感的块，
+     用 fg 混色而不是绿色，浅深主题下都不会跳出纸面。 */
+.npr-speech-engine {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 12px; min-height: 40px; margin-top: 12px;
+}
+.npr-speech-engine .npr-speech-state.is-on {
+  padding: 4px 10px; border: 1px solid var(--npr-set-line-soft);
+  border-radius: var(--npr-set-radius-ctl);
+  background: color-mix(in srgb, var(--npr-fg) 5%, var(--npr-bg));
+  font-size: 12px; font-weight: 600;
+}
+.npr-speech-engine .npr-speech-state.is-off { font-size: 12px; }
+
+/* 安装引导：一道浅墨竖线把「怎么装」与正式控件分开，不另起灰盒。 */
+.npr-speech-guide {
+  margin-top: 8px; padding-left: 12px;
+  border-left: 2px solid var(--npr-set-line);
+}
+.npr-speech-guide .npr-speech-meta { margin-top: 0; }
+.npr-speech-guide .npr-speech-more { margin-top: 6px; }
+
 /* Key 行：输入框吃掉剩余宽度，两个按钮各自定宽。
    ★ `flex-wrap` 给窄窗口留的：设置页在侧栏展开时内容区只剩 ~500px，
      不换行的话「测 Key」会被顶出卡片。 */
-.npr-speech-keyrow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+.npr-speech-keyrow { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 12px; }
 .npr-speech-keyrow .npr-speech-key { flex: 1 1 240px; max-width: none; min-width: 0; }
 
 /* 主按钮：与 `.npr-settings-footer button` 同一套数字（34 / 8 / 12.5 / 600 / 墨底纸字）。
@@ -5541,8 +5586,9 @@ button.npr-src-row-name.is-editable:hover { color: var(--npr-accent-strong); }
      第三列吃掉剩余宽度但内容左对齐，于是 `试听` / `1×` 紧跟控件。 */
 .npr-speech-row {
   display: grid; grid-template-columns: 64px minmax(0,420px) minmax(0,1fr);
-  align-items: center; gap: 12px; min-height: 40px;
+  align-items: center; gap: 12px; min-height: 44px;
 }
+.npr-speech-row + .npr-speech-row { margin-top: 2px; }
 .npr-speech-label { color: color-mix(in srgb, var(--npr-fg) 78%, var(--npr-bg)); font-size: 12.5px; white-space: nowrap; }
 .npr-speech-row .npr-set-field { max-width: none; }
 .npr-speech-row .npr-segmented { justify-self: start; }
@@ -5553,10 +5599,14 @@ button.npr-src-row-name.is-editable:hover { color: var(--npr-accent-strong); }
 /* 没有语音可选时，说明文字占据控件那两列 */
 .npr-speech-wide { grid-column: 2 / 4; }
 
+/* 行为区：一条极细的线把「控件」和「怎么播」分开，不另起卡片。 */
+.npr-speech-behavior { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--npr-set-line-soft); }
+.npr-speech-behavior-note { margin: 10px 0 0; color: var(--npr-muted); font-size: 11.5px; line-height: 1.65; }
+
 /* 长解释：默认收起。
    ★ 不用原生 marker（Chrome 那个三角在 11.5px 下像个多余的符号），换一枚
      6px 折角，展开时转 90°。 */
-.npr-speech-more { margin-top: 10px; }
+.npr-speech-more { margin-top: 12px; }
 .npr-speech-more > summary {
   display: inline-flex; align-items: center; gap: 6px;
   color: var(--npr-muted); font-size: 11.5px; line-height: 1.6;
@@ -5583,16 +5633,17 @@ button.npr-src-row-name.is-editable:hover { color: var(--npr-accent-strong); }
 .npr-speech-words b { color: var(--npr-fg); font-weight: 500; }
 .npr-speech-words span { opacity: .5; }
 
-/* 多音字那一行：说明在左、开关在右。开关与首行文字对齐而不是垂直居中 ——
-   说明有三行，居中的开关会飘到段落腰部。
+/* 开关行：标题 + 一句说明在左、开关在右，垂直居中。
    ★ 说明限宽 540：这一行左侧没有控件挤着，不限宽会一直铺到开关跟前，
      一行六十来个字，读起来是「一条横线」而不是一段话。 */
-.npr-speech .npr-settings-toggle-row { align-items: flex-start; gap: 18px; }
-.npr-speech .npr-speech-toggle-note { margin: 0; max-width: 540px; }
-.npr-speech .npr-settings-toggle-row .npr-switch { flex: none; margin-top: 1px; }
+.npr-speech .npr-settings-toggle-row { align-items: center; gap: 18px; }
+.npr-speech .npr-speech-toggle-note { display: flex; flex-direction: column; gap: 3px; margin: 0; max-width: 540px; }
+.npr-speech-toggle-note strong { color: var(--npr-fg); font-size: 12.5px; font-weight: 600; line-height: 1.5; }
+.npr-speech-toggle-note span { color: var(--npr-muted); font-size: 11.5px; line-height: 1.65; }
+.npr-speech .npr-settings-toggle-row .npr-switch { flex: none; margin-top: 0; }
 
 /* 操作反馈：与 Key 那条共用一种形态，不新造一条横幅。 */
-.npr-speech-probe { margin: 9px 0 0; color: var(--npr-muted); font-size: 11.5px; line-height: 1.6; }
+.npr-speech-probe { margin: 10px 0 0; color: var(--npr-muted); font-size: 11.5px; line-height: 1.6; }
 
 /* ===== 单集播放条与字幕（P0） ==========================================
    ★ 所有按钮都要写 `width: auto`：PANEL_CSS 给裸 `button` 兜了 `width: 100%`，
