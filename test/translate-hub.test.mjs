@@ -360,10 +360,15 @@ describe('0.62.0：语种按整本正文判，不看「有几节可翻」', () =
     assert.ok(assistant.includes('=== 0) continue'), '「一节可翻的都没有」这条判据要保留，它与语种不同义');
   });
 
-  it('★ 阅读器：中文书的「对照」按钮要灰掉', () => {
+  it('★ 阅读器：中文书的三个读法要灰掉，但菜单本身仍能打开（0.96.0）', () => {
     assert.ok(ebook.includes("index?.script === 'zh'"), '阅读器的判据来自宿主的目录响应');
-    assert.ok(ebook.includes('disabled={chineseBook}'), '灰掉，而不是点了再说「这一节不需要对照」');
-    assert.ok(ebook.includes('这本书的正文是中文，不需要中英对照'), '灰按钮要有一句话说得清为什么');
+    // 0.96.0 修正：导出与术语表在菜单里，中文书把整颗按钮灰掉会让两个新功能完全不可达。
+    const trigger = ebook.slice(ebook.indexOf('npr-book-pill-tint'), ebook.indexOf('npr-book-palette is-mode'));
+    assert.ok(!trigger.includes('disabled={chineseBook}'), '菜单按钮不能因中文书置灰，否则导出 / 术语表在中文书上打不开');
+    const modeStart = ebook.indexOf('npr-book-mode-item');
+    const modeBlock = ebook.slice(modeStart, modeStart + 500);
+    assert.ok(modeBlock.includes('disabled={chineseBook}'), '灰的是三个读法选项');
+    assert.ok(ebook.includes('这本书的正文是中文，不需要中英对照'), '灰掉的选项要有一句话说得清为什么');
   });
 
   it('★ 目录响应把 script 带出去（阅读器拿不到正文，只能靠它）', () => {

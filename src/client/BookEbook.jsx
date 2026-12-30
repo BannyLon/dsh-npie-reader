@@ -1454,11 +1454,18 @@ export function BookEbook({
               可翻的块 —— 书里夹着一节英文引文时，「对照」仍然该能用。
           */}
           <span className="npr-book-pill-tint">
+            {/*
+              ★ 这颗按钮**不随中文书置灰**（0.96.0）：菜单里不只有三种读法，还有
+                「导出整本成品」与「术语表」—— 它们对中文书同样有用（中文书按原文导出、
+                非中文书的译名统一）。0.62.0 把整颗按钮灰掉是为了不让中文书点开只看到
+                三句「不需要对照」，但 0.95.0 / 0.96.0 把导出与术语表也放进了这张菜单，
+                再灰整颗按钮等于把两个新功能在中文书上彻底关在门外（中文书是这个书库的
+                绝大多数）。所以现在**灰的是三个读法选项**，菜单本身始终能打开。
+            */}
             <button type="button" className={`npr-book-pill-item${zhOn ? ' is-on' : ''}`}
-              disabled={chineseBook}
               title={chineseBook
-                ? '这本书的正文是中文，不需要中英对照'
-                : `读法：${EBOOK_READ_MODES[readMode].label} —— 点开可选原文 / 对照 / 译文`}
+                ? '读法：原文（中文书不需要中英对照） —— 点开可导出整本成品或编辑术语表'
+                : `读法：${EBOOK_READ_MODES[readMode].label} —— 点开可选原文 / 对照 / 译文，也可导出整本或编辑术语表`}
               aria-haspopup="dialog" aria-expanded={modeOpen}
               onClick={() => setModeOpen(value => !value)}>
               <Icon name="languages" size={14} />
@@ -1471,6 +1478,8 @@ export function BookEbook({
                   {EBOOK_READ_MODE_ORDER.map((key) => (
                     <button key={key} type="button" className="npr-book-mode-item" role="radio"
                       aria-checked={readMode === key}
+                      disabled={chineseBook}
+                      title={chineseBook ? '这本书的正文是中文，不需要中英对照' : undefined}
                       onClick={() => chooseReadMode(key)}>
                       <span className="npr-book-mode-dot" aria-hidden="true" />
                       <span className="npr-book-mode-text">

@@ -1502,6 +1502,9 @@
 .npr-book-palette.is-mode { width: 252px; gap: 4px; padding: 10px; }
 .npr-book-mode-item { display: flex; align-items: flex-start; gap: 8px; width: 100%; padding: 7px 8px; border: 0; border-radius: 9px; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; transition: background .13s ease; }
 .npr-book-mode-item:hover { background: var(--npr-hover); }
+/* 中文书：三个读法灰掉，但菜单仍能打开去导出 / 编辑术语表（0.96.0）。 */
+.npr-book-mode-item:disabled { opacity: .45; cursor: default; }
+.npr-book-mode-item:disabled:hover { background: transparent; }
 /* 选中项靠**底色 + 实心点**两处一起说：只给底色的话，深色纸面（夜读）上几乎看不见；
    只给圆点的话，扫一眼分不出哪一行是当前那一行。 */
 .npr-book-mode-item[aria-checked="true"] { background: color-mix(in srgb, var(--npr-accent-strong) 11%, transparent); }
