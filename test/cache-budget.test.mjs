@@ -42,12 +42,18 @@ async function makeBook(digestsDir, id, { text = 0, digest = 0, ocr = 0, pages =
   if (digest > 0) await writeFile(join(dir, 'digest', 'ch01.json'), 'y'.repeat(digest));
   if (ocr > 0) await writeFile(join(dir, 'ocr.json'), 'z'.repeat(ocr));
   if (pages > 0) await writeFile(join(dir, 'pages.jsonl'), 'w'.repeat(pages));
-  // 把**所有**文件的 mtime 都设成同一个值：`latestMtime` 取的是最大值。
+  // 把**所有**文件与目录的 mtime 都设成同一个值：`latestMtime` 从目录 mtime 起算并取最大值。
+  // ★ 2026-12-30：原先只设文件，目录 mtime 是「现在」。Linux CI 上两个目录的 mtime 可能
+  //   落在同一刻度，排序退化成 readdir 顺序 ⇒ 随机淘汰 b-new 而非 b-old；macOS 上目录
+  //   创建先后恰好可区分，所以本地看不出问题。目录也必须一起设。
   const when = new Date(at);
   await utimes(join(dir, 'meta.json'), when, when);
   await utimes(join(dir, 'outline.json'), when, when);
   for (const part of ['text/ch01.txt', 'digest/ch01.json', 'ocr.json', 'pages.jsonl']) {
     await utimes(join(dir, part), when, when).catch(() => {});
+  }
+  for (const sub of [dir, join(dir, 'text'), join(dir, 'digest')]) {
+    await utimes(sub, when, when);
   }
   return dir;
 }
