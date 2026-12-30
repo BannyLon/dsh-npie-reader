@@ -6329,3 +6329,56 @@ button.npr-src-row-name.is-editable:hover { color: var(--npr-accent-strong); }
   margin: 10px 14px 2px; padding-top: 8px; border-top: .5px solid var(--npr-border);
   font-size: 11px; color: var(--npr-faint);
 }
+
+/* ---- 术语表面板（0.96.0）----------------------------------------------- */
+.npr-gloss { display: grid; gap: 12px; min-width: 0; }
+.npr-gloss-head { display: flex; align-items: flex-start; gap: 12px; }
+.npr-gloss-heading { display: grid; gap: 4px; min-width: 0; }
+.npr-gloss-heading h3 { margin: 0; font-size: 14.5px; font-weight: 650; line-height: 1.35; }
+.npr-gloss-heading p { margin: 0; color: var(--npr-muted); font-size: 11.5px; line-height: 1.6; }
+.npr-gloss-close {
+  flex: none; margin-left: auto; font: inherit; font-size: 11.5px; padding: 4px 10px;
+  border-radius: 6px; cursor: pointer; border: .5px solid var(--npr-border);
+  background: transparent; color: var(--npr-muted);
+}
+.npr-gloss-close:hover { color: var(--npr-fg); border-color: var(--npr-border-strong); }
+.npr-gloss-note { margin: 0; padding: 12px; border-radius: 8px; background: var(--npr-bg); color: var(--npr-muted); font-size: 12px; line-height: 1.6; }
+.npr-gloss-error {
+  margin: 0; padding: 8px 10px; border-radius: 8px; font-size: 12px; line-height: 1.6;
+  color: var(--npr-fg); background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 10%, transparent);
+}
+.npr-gloss-list { display: grid; gap: 6px; max-height: 46vh; overflow-y: auto; padding-right: 2px; }
+.npr-gloss-row { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) minmax(0, .7fr) auto; gap: 6px; align-items: center; }
+.npr-gloss-input {
+  min-width: 0; width: 100%; font: inherit; font-size: 12px; padding: 6px 8px;
+  border-radius: 6px; border: .5px solid var(--npr-border); background: var(--npr-bg);
+  color: var(--npr-fg); outline: none;
+}
+.npr-gloss-input:focus { border-color: var(--npr-accent); }
+.npr-gloss-input.is-alias { color: var(--npr-muted); }
+.npr-gloss-arrow { color: var(--npr-faint); font-size: 12px; }
+.npr-gloss-del {
+  width: 26px; height: 26px; border-radius: 6px; border: .5px solid var(--npr-border);
+  background: transparent; color: var(--npr-muted); font: inherit; font-size: 14px; line-height: 1; cursor: pointer;
+}
+.npr-gloss-del:hover { color: var(--npr-fg); border-color: var(--npr-border-strong); }
+.npr-gloss-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.npr-gloss-btn {
+  font: inherit; font-size: 11.5px; padding: 6px 11px; border-radius: 7px; cursor: pointer;
+  border: .5px solid var(--npr-border); background: transparent; color: var(--npr-fg);
+}
+.npr-gloss-btn:hover:not(:disabled) { border-color: var(--npr-border-strong); }
+.npr-gloss-btn:disabled { opacity: .55; cursor: default; }
+.npr-gloss-btn.is-primary {
+  border-color: transparent; color: #fff;
+  background: var(--npr-accent-strong);
+}
+.npr-gloss-plan {
+  display: grid; gap: 8px; justify-items: start; padding: 10px 12px; border-radius: 9px;
+  background: color-mix(in srgb, var(--npr-accent) 9%, transparent);
+}
+.npr-gloss-plan p { margin: 0; font-size: 12px; line-height: 1.6; color: var(--npr-fg); }
+@media (max-width: 560px) {
+  .npr-gloss-row { grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto; }
+  .npr-gloss-row .npr-gloss-input.is-alias { grid-column: 1 / -1; }
+}

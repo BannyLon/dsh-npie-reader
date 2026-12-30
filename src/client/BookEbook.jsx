@@ -32,6 +32,7 @@ import { formatBytes, isEbookExtension, stateOf } from '../library.js';
 import { AnnotationPanel } from './AnnotationPanel.jsx';
 import { BookCompanion } from './BookCompanion.jsx';
 import { BookDigestPanel } from './BookDigestPanel.jsx';
+import { BookGlossary } from './BookGlossary.jsx';
 import { BookEbookToc } from './BookEbookToc.jsx';
 import { BookFindPanel } from './BookFindPanel.jsx';
 import { DigestCard } from './DigestCard.jsx';
@@ -313,9 +314,13 @@ export function BookEbook({
   const [modeWanted, setModeWanted] = useState('original');
   /** 「原文 / 对照 / 译文」那颗菜单有没有展开。 */
   const [modeOpen, setModeOpen] = useState(false);
-  const [zhState, setZhState] = useState({ n: null, status: 'idle', error: '', map: null, coverage: null });
+  const [zhState, setZhState] = useState({ n: null, status: 'idle', error: '', map: null, coverage: null, quality: null });
   /** 重试计数：只为了让「重试」按钮能重新触发同一个 effect。 */
   const [zhAttempt, setZhAttempt] = useState(0);
+  /** 下一次请求要**绕过缓存强制重翻**的节号（0.96.0，译文过短告警旁的「重翻这一节」）。 */
+  const zhForceRef = useRef(new Set());
+  /** 术语表面板（0.96.0）是否打开。 */
+  const [glossaryOpen, setGlossaryOpen] = useState(false);
   /** 这本书已译过几节（工具栏与提示行的副信息）。`null` = 还没问过。 */
   const [zhDone, setZhDone] = useState(null);
   /** 整本成品导出（0.95.0）：正在导出哪种格式（`''` = 空闲）。 */
@@ -550,7 +555,7 @@ export function BookEbook({
    */
   useEffect(() => {
     if (!zhOn || status !== 'ready' || section === null || section.n !== page) return undefined;
-    setZhState({ n: page, status: 'loading', error: '', map: null, coverage: null });
+    setZhState({ n: page, status: 'loading', error: '', map: null, coverage: null, quality: null });
     let alive = true;
     (async () => {
       try {
@@ -563,16 +568,20 @@ export function BookEbook({
             error: '',
             map: mapOfEntries(cached.entries),
             coverage: cached.coverage ?? null,
+            quality: cached.quality ?? null,
           });
           setZhDone((prev) => (prev === null ? prev : (prev.includes(page) ? prev : [...prev, page].sort((a, b) => a - b))));
           return;
         }
         // 没有可翻的块：说「这一节不需要对照」，不发请求。
         if (blockSegments(section.blocks).length === 0) {
-          setZhState({ n: page, status: 'skip', error: '', map: null, coverage: null });
+          setZhState({ n: page, status: 'skip', error: '', map: null, coverage: null, quality: null });
           return;
         }
-        const fresh = await postEbookTranslation(book.id, page);
+        // 0.96.0：只有「重翻这一节」按钮会往这个集合里放节号，其余路径照常吃缓存。
+        const force = zhForceRef.current.has(page);
+        zhForceRef.current.delete(page);
+        const fresh = await postEbookTranslation(book.id, page, { force });
         if (!alive) return;
         setZhState({
           n: page,
@@ -580,16 +589,17 @@ export function BookEbook({
           error: '',
           map: mapOfEntries(fresh.entries),
           coverage: fresh.coverage ?? null,
+          quality: fresh.quality ?? null,
         });
         setZhDone((prev) => (prev === null ? prev : (prev.includes(page) ? prev : [...prev, page].sort((a, b) => a - b))));
       } catch (error) {
         if (!alive) return;
         // 服务端明确说「没有可翻的英文」⇒ 不是错误，是这一节不需要对照。
         if (error?.code === 'EBOOK_NO_TEXT') {
-          setZhState({ n: page, status: 'skip', error: '', map: null, coverage: null });
+          setZhState({ n: page, status: 'skip', error: '', map: null, coverage: null, quality: null });
           return;
         }
-        setZhState({ n: page, status: 'error', error: String(error?.message ?? error), map: null, coverage: null });
+        setZhState({ n: page, status: 'error', error: String(error?.message ?? error), map: null, coverage: null, quality: null });
       }
     })();
     return () => { alive = false; };
@@ -1071,7 +1081,7 @@ export function BookEbook({
     setModeOpen(false);
     setModeWanted(next);
     if (next === 'original') {
-      setZhState({ n: null, status: 'idle', error: '', map: null, coverage: null });
+      setZhState({ n: null, status: 'idle', error: '', map: null, coverage: null, quality: null });
       setQuote(null);
     }
     api?.saveSettings?.({ ebookReadMode: next }).catch(() => {});
@@ -1492,6 +1502,16 @@ export function BookEbook({
                     {Array.isArray(zhDone) && zhDone.length > 0 ? ` 已译 ${zhDone.length} 节。` : ' 未译段落保留原文并标「未译」。'}
                   </p>
                 </div>
+                {/* 0.96.0：术语表入口放在读法菜单底部（不占顶部胶囊项数）。 */}
+                <div className="npr-book-export">
+                  <p className="npr-book-palette-label">术语表（统一人名 / 地名的译名）</p>
+                  <div className="npr-book-export-actions" role="group" aria-label="术语表">
+                    <button type="button" className="npr-book-export-btn"
+                      onClick={() => { setModeOpen(false); setGlossaryOpen(true); }}>
+                      编辑术语表…
+                    </button>
+                  </div>
+                </div>
                 <p className="npr-book-palette-foot">
                   译文按节缓存，翻回读过的节是秒开。要一次译完整本，用左栏顶部的「澄境阅读助手」。
                 </p>
@@ -1756,7 +1776,8 @@ export function BookEbook({
                 */}
                 {zhOn && zhState.n === page && (zhState.status === 'loading' || zhState.status === 'skip' || zhState.status === 'error'
                   || (zhState.status === 'ready' && zhState.coverage !== null
-                    && zhState.coverage.done < zhState.coverage.total)) && (
+                    && zhState.coverage.done < zhState.coverage.total)
+                  || (zhState.status === 'ready' && zhState.quality?.suspicious === true)) && (
                   <div className={`npr-ebook-zh-note${zhState.status === 'error' ? ' is-error' : ''}`}
                     role={zhState.status === 'error' ? 'alert' : 'status'}>
                     {zhState.status === 'loading' && (
@@ -1778,6 +1799,18 @@ export function BookEbook({
                         本节 {zhState.coverage.total} 段，译出 {zhState.coverage.done} 段 ——
                         {zhOnly ? '缺的那几段先显示原文' : '缺的那几段保留原文'}
                       </span>
+                    )}
+                    {/* 0.96.0：译文长度明显短于原文的提示（不自动重翻，只提醒并给一键重翻）。 */}
+                    {zhState.status === 'ready' && zhState.quality?.suspicious === true && (
+                      <>
+                        <span>
+                          译文只有原文的 {Math.round((Number(zhState.quality.ratio) || 0) * 100)}%，可能被截断
+                        </span>
+                        <button type="button" onClick={() => {
+                          zhForceRef.current.add(page);
+                          setZhAttempt((value) => value + 1);
+                        }}>重翻这一节</button>
+                      </>
                     )}
                   </div>
                 )}
@@ -2008,6 +2041,15 @@ export function BookEbook({
             entry={digest.chapters[digest.expandedN]}
             onClose={digest.closeCard}
             onJump={go}
+          />
+        )}
+
+        {glossaryOpen && (
+          <BookGlossary
+            book={book}
+            notify={notify}
+            onStarted={() => { setZhDone(null); setZhAttempt((value) => value + 1); }}
+            onClose={() => setGlossaryOpen(false)}
           />
         )}
       </div>

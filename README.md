@@ -67,7 +67,7 @@
 | | 主视图 | 读什么 / 写什么 |
 | :---: | --- | --- |
 | 📥 | **订阅** | RSS / Atom / RDF 源：newsletter、播客、YouTube 频道、独立博客 |
-| 📥 | **书** | 电子书：PDF 按原版式读，EPUB / MOBI / AZW3 / AZW / TXT 重排读；译文可导出离线 HTML / Markdown / EPUB |
+| 📥 | **书** | 电子书：PDF 按原版式读，EPUB / MOBI / AZW3 / AZW / TXT 重排读；译文可导出离线 HTML / Markdown / EPUB，术语表统一译名 |
 | 📥 | **论文** | 按 arXiv 编号 / alphaXiv 链接 / DOI / 标题导入，先看速读卡再决定读不读 |
 | ✍️ | **记录** | 里面分三块：**灵感速记**、**私密日记**、**读后感** |
 
@@ -303,6 +303,14 @@ error: profile "desktop" is managed exclusively by the Electron application
 EPUB3；未译段落保留原文并标「未译」，不伪造也不留空。导出由宿主现组装、下载到你选的
 位置，不写插件数据目录，也没有新增任何运行时依赖。
 
+**译名可以统一**（0.96.0）：读法菜单底部「编辑术语表…」按书维护源词 → 译名对照表，
+翻译时自动注入（本节命中项 + 全书高频 Top 24），也可让模型从首 / 中 / 尾 5 节采样一次
+提取后再手改。改完术语表先只算「哪些已译的节可能还写着旧译名、约多少字」，用户确认后
+才入队强制重译；不会一改就悄悄重翻整本。同一版还加了邻节节选（上一节末尾 / 下一节
+开头各 300 字，只读不译）、漏段补翻一轮，以及「译文只有原文的 35% 以下」的可疑过短
+告警（只提示并给「重翻这一节」，不自动花钱重翻）。详见
+[电子书 · 术语表与翻译健壮性](docs/features.md#术语表与翻译健壮性0960)。
+
 </details>
 
 细节见[电子书](docs/features.md#电子书)。
@@ -435,7 +443,7 @@ EPUB3；未译段落保留原文并标「未译」，不伪造也不留空。导
 | 私密日记（加密） | `diary/private/<日期>.md.enc`（`0600`） |
 | 日历解锁的口令校验 | `diary/gate.json` |
 | 论文库与 PDF、电子书解析缓存 | `papers/`、`papers.json`、`ebooks/` |
-| 音频、页译文、整本译文、解读、技能包 | `asr/`、`page-translations/`、`ebook-translations/`、`digests/`、`skills/` |
+| 音频、页译文、整本译文、术语表、解读、技能包 | `asr/`、`page-translations/`、`ebook-translations/`、`ebook-glossary.json`、`digests/`、`skills/` |
 | 网盘取数缓存 | `pan-cache/`（上限 1 GiB） |
 
 <details>

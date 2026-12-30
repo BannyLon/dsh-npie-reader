@@ -318,6 +318,12 @@ export function makeLibraryRoutes(handlers) {
     ebookTranslationIndex,
     /** 离线成品导出（0.95.0）：`exportEbook(book, { format, mode })`。缺了退化成 501。 */
     exportEbook,
+    /** 术语表（0.96.0）：读写 / 模型提取 / 选择性重译。缺了对应路由退化成 501。 */
+    ebookGlossaryOf,
+    saveEbookGlossary,
+    generateEbookGlossary,
+    planEbookGlossaryRetranslation,
+    retranslateEbookSections,
     startEbookPrefetch,
     stopEbookPrefetch,
     ebookPrefetchStatus,
@@ -387,6 +393,19 @@ export function makeLibraryRoutes(handlers) {
    *   `ebookOf` 时导不了成品，但读书与搜书照常 —— 不该连带把 `/book/...` 打挂。
    */
   const ebookExportReady = ebookReady && typeof exportEbook === 'function';
+  /**
+   * 术语表（0.96.0）的依赖。
+   *
+   * ★ 再单独一道闸：只接了导出 / 逐节翻译的夹具不缺「术语表」这几条，
+   *   缺了应退回 501，而不该把整个 `/book/...` 前缀打挂。
+   */
+  const ebookGlossaryReady = typeof ebookGlossaryOf === 'function'
+    && typeof saveEbookGlossary === 'function'
+    && typeof planEbookGlossaryRetranslation === 'function';
+  const ebookGlossaryGenerateReady = ebookGlossaryReady && typeof generateEbookGlossary === 'function';
+  const ebookGlossaryRetranslateReady = ebookGlossaryReady
+    && typeof retranslateEbookSections === 'function'
+    && typeof startEbookPrefetch === 'function';
   const digestGenerateReady = digestReady
     && typeof startDigests === 'function' && typeof stopDigests === 'function';
   /**
@@ -1446,6 +1465,103 @@ export function makeLibraryRoutes(handlers) {
           return sendJson(res, status, {
             ok: false, error: error?.message ?? String(error), code,
           });
+        }
+      }
+
+      // ---- 电子书术语表（0.96.0）------------------------------------------
+      //
+      //   GET  /book/:id/ebook/glossary               → 读术语表（很小，毫秒级）
+      //   POST /book/:id/ebook/glossary { terms }     → 整表保存（手工编辑）
+      //   POST /book/:id/ebook/glossary/generate      → 采样 5 节提取术语（1 次模型调用）
+      //   GET  /book/:id/ebook/glossary/plan          → 哪些已译节需要重译（只算账）
+      //   POST /book/:id/ebook/glossary/retranslate   → 用户确认后把指定节放进强制重译队列
+      //
+      // ★ 为什么「计划」与「重译」分成两个接口：计划只读、不花一分钱，界面可以直接
+      //   调来报数；重译每节一次模型调用，必须由用户看过清单与字数后显式 POST。
+      //   合成一个接口就会出现「打开面板就自动重翻」这种烧钱的意外。
+      // ★ `generate` 也是显式 POST：它会替换整张表且要花一次调用，不能让 GET 预取触发。
+      const ebookGlossaryMatch = /^\/book\/([A-Za-z0-9_-]{1,64})\/ebook\/glossary(?:\/(generate|plan|retranslate))?$/.exec(rest);
+      if (ebookGlossaryMatch !== null) {
+        if (!ebookGlossaryReady) {
+          return sendJson(res, 501, { ok: false, error: '术语表没有接上（缺少 ebookGlossaryOf）' });
+        }
+        const book = await bookById(ebookGlossaryMatch[1]);
+        if (book === undefined) return sendJson(res, 404, { ok: false, error: '没有这本书' });
+        const action = ebookGlossaryMatch[2] ?? '';
+        try {
+          if (action === '') {
+            if (method === 'GET') {
+              return sendJson(res, 200, { ok: true, ...(await ebookGlossaryOf(book)) });
+            }
+            if (method !== 'POST') return sendJson(res, 405, { ok: false, error: 'method not allowed' });
+            let body;
+            try {
+              body = await readBody(req, 1024 * 1024);
+            } catch (error) {
+              return sendJson(res, 400, { ok: false, error: error?.message ?? '请求体不是合法 JSON' });
+            }
+            if (!Array.isArray(body.terms)) return sendJson(res, 400, { ok: false, error: 'terms 必须是数组' });
+            return sendJson(res, 200, { ok: true, ...(await saveEbookGlossary(book, body.terms)) });
+          }
+          if (action === 'plan') {
+            if (method !== 'GET') return sendJson(res, 405, { ok: false, error: 'method not allowed' });
+            return sendJson(res, 200, { ok: true, ...(await planEbookGlossaryRetranslation(book)) });
+          }
+          if (method !== 'POST') return sendJson(res, 405, { ok: false, error: 'method not allowed' });
+          if (action === 'generate') {
+            if (!ebookGlossaryGenerateReady) {
+              return sendJson(res, 501, { ok: false, error: '术语提取没有接上（缺少 generateEbookGlossary）' });
+            }
+            return sendJson(res, 200, { ok: true, ...(await generateEbookGlossary(book)) });
+          }
+          if (action === 'retranslate') {
+            if (!ebookGlossaryRetranslateReady) {
+              return sendJson(res, 501, { ok: false, error: '重译队列没有接上（缺少 retranslateEbookSections）' });
+            }
+            let body;
+            try {
+              body = await readBody(req, 64 * 1024);
+            } catch (error) {
+              return sendJson(res, 400, { ok: false, error: error?.message ?? '请求体不是合法 JSON' });
+            }
+            const sections = Array.isArray(body.sections)
+              ? body.sections.filter(n => Number.isInteger(n) && n >= 1 && n <= 100000).slice(0, 2000)
+              : null;
+            if (sections === null || sections.length === 0) {
+              return sendJson(res, 400, { ok: false, error: 'sections 必须是非空的正整数数组' });
+            }
+            return sendJson(res, 200, { ok: true, ...(await retranslateEbookSections(book, sections)) });
+          }
+          return sendJson(res, 404, { ok: false, error: 'not found' });
+        } catch (error) {
+          const code = String(error?.code ?? '');
+          if (code === 'EBOOK_GLOSSARY_INVALID') {
+            return sendJson(res, 400, { ok: false, error: error?.message ?? String(error), code });
+          }
+          if (code === 'EBOOK_GLOSSARY_TOO_LARGE' || code === 'EBOOK_GLOSSARY_TOO_MANY') {
+            return sendJson(res, 413, { ok: false, error: error?.message ?? String(error), code });
+          }
+          if (code === 'EBOOK_PREFETCH_BUSY') {
+            return sendJson(res, 409, { ok: false, error: error?.message ?? String(error), code });
+          }
+          if (code === 'EBOOK_NO_TEXT') {
+            return sendJson(res, 422, { ok: false, error: error?.message ?? String(error), code });
+          }
+          if (code === 'EBOOK_GLOSSARY_CORRUPT') {
+            return sendJson(res, 502, { ok: false, error: error?.message ?? String(error), code });
+          }
+          if (code === 'EBOOK_SECTION' || code === 'EBOOK_EMPTY') {
+            return sendJson(res, ebookErrorStatus(error), {
+              ok: false, error: error?.message ?? String(error), code,
+            });
+          }
+          if (code.startsWith('EBOOK_') || code.startsWith('ZIP_') || code === 'LOCAL_MISSING') {
+            return sendJson(res, ebookErrorStatus(error), {
+              ok: false, error: error?.message ?? String(error), code,
+            });
+          }
+          // 模型 / 网络 / 额度（提取术语时）：上游问题，按 502 交回，文案原样带出。
+          return sendJson(res, 502, { ok: false, error: error?.message ?? String(error), code });
         }
       }
 

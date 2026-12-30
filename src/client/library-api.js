@@ -308,6 +308,33 @@ export async function fetchEbookExport(bookId, { format = 'html', mode = 'biling
 }
 
 /**
+ * 电子书术语表（0.96.0）客户端入口。
+ *
+ * ★ 读 / 存 / 计划都是毫秒级；提取术语是一次模型调用，超时按 5 分钟给
+ *   （与逐节翻译同因：长上下文 + 推理模型可能跑很久）。
+ * ★ 重译只负责「入队」，立刻返回任务快照，进度复用整本预翻的轮询接口。
+ */
+export async function fetchEbookGlossary(bookId, { timeoutMs = 20_000 } = {}) {
+  return await jsonRequest(`/book/${encodeURIComponent(bookId)}/ebook/glossary`, {}, { timeoutMs });
+}
+
+export async function saveEbookGlossary(bookId, terms, { timeoutMs = 30_000 } = {}) {
+  return await jsonPost(`/book/${encodeURIComponent(bookId)}/ebook/glossary`, { terms }, { timeoutMs });
+}
+
+export async function generateEbookGlossary(bookId, { timeoutMs = 300_000 } = {}) {
+  return await jsonPost(`/book/${encodeURIComponent(bookId)}/ebook/glossary/generate`, {}, { timeoutMs });
+}
+
+export async function fetchEbookGlossaryPlan(bookId, { timeoutMs = 30_000 } = {}) {
+  return await jsonRequest(`/book/${encodeURIComponent(bookId)}/ebook/glossary/plan`, {}, { timeoutMs });
+}
+
+export async function postEbookGlossaryRetranslate(bookId, sections, { timeoutMs = 60_000 } = {}) {
+  return await jsonPost(`/book/${encodeURIComponent(bookId)}/ebook/glossary/retranslate`, { sections }, { timeoutMs });
+}
+
+/**
  * 书内搜索：在**全书正文**里找一处词，回 `{ query, total, truncated, sections, blocks,
  * chars, hits: [{ n, sectionTitle, block, start, end, snippet }] }`。
  *

@@ -202,6 +202,44 @@ export function mapOfEntries(entries) {
 }
 
 /**
+ * 「可疑过短」的判据（0.96.0）。
+ *
+ * ★ 0.35 与 400 字符都是从真实译文的形态定的：
+ *   · 英译中的字符比常在 0.45–0.7（中文信息密度高）；低于 0.35 往往不是
+ *     「译得简洁」，而是模型只翻了开头就停下，或者把几段并成了一句；
+ *   · 源文不足 400 字符的节（标题页、版权页、短诗）本来就短，比例波动大，
+ *     不参与告警 —— 否则每一节短诗都会被标「可能截断」，告警就没人看了。
+ * ★ 只做提示，**不自动重翻、不算失败**：是否真的截断只有用户对照原文才知道，
+ *   自动重翻意味着再花一次钱、且可能得到同样的结果。
+ */
+export const SUSPICIOUS_RATIO = 0.35;
+export const SUSPICIOUS_MIN_SOURCE_CHARS = 400;
+
+/**
+ * 译文质量画像：送出去多少字、译回多少字、比例、是否可疑过短。
+ *
+ * 比例按字符数（`trim` 后）算，与缓存里 `chars` 的口径一致。
+ */
+export function translationQuality(segments, translations) {
+  const list = Array.isArray(segments) ? segments : [];
+  let sourceChars = 0;
+  let translatedChars = 0;
+  for (const segment of list) {
+    sourceChars += String(segment?.text ?? '').length;
+    const value = translations?.get?.(segment.id);
+    if (typeof value === 'string') translatedChars += value.trim().length;
+  }
+  const ratio = sourceChars === 0 ? 1 : translatedChars / sourceChars;
+  const suspicious = sourceChars >= SUSPICIOUS_MIN_SOURCE_CHARS && ratio < SUSPICIOUS_RATIO;
+  return {
+    sourceChars,
+    translatedChars,
+    ratio: Number(ratio.toFixed(3)),
+    suspicious,
+  };
+}
+
+/**
  * 渲染用的对照行：每个可见块一行，附上它的译文（没有就是空串）。
  *
  * ★ 这里**不做过滤差异**：`zhMap` 的键是块下标，与 `blocks` 的下标同源，

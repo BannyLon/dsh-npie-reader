@@ -18,6 +18,7 @@
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { mapOfEntries } from '../../ebook-translate.js';
+import { isRecordFresh } from './source-hash.js';
 
 const BOOK_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
@@ -57,19 +58,18 @@ export function createEbookTranslationStore({ rootDir, log = () => {} } = {}) {
   /**
    * 取某一节的译文。
    *
-   * ★ `chars` 校验是**失效判据**：文件被换过（同名、同体积都算极端情况）、
-   *   或者解析结果重算后分节变了，节号仍可能指向另一段正文。字数对不上就当作
-   *   没有缓存 —— 让用户重翻一次，好过把上一本书的译文贴到这一本上。
+   * ★ 失效判据（0.96.0 起以**源文哈希**为主，见 `source-hash.js` 文件头）：
+   *   文件被换过、或者解析结果重算后分节变了，节号仍可能指向另一段正文。
+   *   源文哈希对不上就当作没有缓存 —— 让用户重翻一次，好过把上一本书的
+   *   译文贴到这一本上。旧缓存没有 `sourceHash`，退回字数比较。
    *
-   * @returns `{ entries: Map<number, string>, coverage, model, at }` 或 `null`。
+   * @returns `{ entries: Map<number, string>, coverage, model, at, quality, sourceHash, glossaryHash }` 或 `null`。
    */
-  async function readSection(bookId, n, { chars } = {}) {
+  async function readSection(bookId, n, { chars, sourceHash } = {}) {
     const payload = await load(bookId);
     const section = payload?.sections?.[String(n)];
     if (section === undefined) return null;
-    if (Number.isFinite(chars) && Number.isFinite(section.chars) && Number(section.chars) !== Number(chars)) {
-      return null;
-    }
+    if (!isRecordFresh(section, { chars, sourceHash })) return null;
     const entries = mapOfEntries(section.entries);
     if (entries.size === 0) return null;
     return {
@@ -77,6 +77,9 @@ export function createEbookTranslationStore({ rootDir, log = () => {} } = {}) {
       coverage: section.coverage ?? { total: entries.size, done: entries.size, ratio: 1 },
       model: String(section.model ?? ''),
       at: String(section.at ?? ''),
+      quality: section.quality ?? null,
+      sourceHash: String(section.sourceHash ?? ''),
+      glossaryHash: String(section.glossaryHash ?? ''),
     };
   }
 
@@ -87,7 +90,9 @@ export function createEbookTranslationStore({ rootDir, log = () => {} } = {}) {
    *   各自读到旧文件再各自写回，后写的会把先写的那一节整个抹掉 ——
    *   症状是「刚翻完第 3 节，翻第 4 节之后第 3 节又没了」，且没有任何报错。
    */
-  async function writeSection(bookId, n, { chars = 0, entries, model = '', coverage = null } = {}) {
+  async function writeSection(bookId, n, {
+    chars = 0, entries, model = '', coverage = null, sourceHash = '', glossaryHash = '', quality = null,
+  } = {}) {
     if (!BOOK_ID.test(String(bookId ?? ''))) throw new TypeError(`ebookTranslationStore: 书 id 不合法（${bookId}）`);
     const pairs = Array.isArray(entries) ? entries : [];
     if (pairs.length === 0) return null;
@@ -96,6 +101,10 @@ export function createEbookTranslationStore({ rootDir, log = () => {} } = {}) {
       entries: pairs,
       model: String(model ?? ''),
       coverage,
+      // ★ 三个附加字段都是可选：旧版调用方不传时写空 / null，读取端按旧判据处理。
+      sourceHash: String(sourceHash ?? ''),
+      glossaryHash: String(glossaryHash ?? ''),
+      quality: quality !== null && typeof quality === 'object' ? quality : null,
       at: new Date().toISOString(),
     };
     const previous = queues.get(bookId) ?? Promise.resolve();
@@ -156,6 +165,9 @@ export function createEbookTranslationStore({ rootDir, log = () => {} } = {}) {
         coverage: section?.coverage ?? { total: entries.size, done: entries.size, ratio: 1 },
         model: String(section?.model ?? ''),
         at: String(section?.at ?? ''),
+        quality: section?.quality ?? null,
+        sourceHash: String(section?.sourceHash ?? ''),
+        glossaryHash: String(section?.glossaryHash ?? ''),
       });
     }
     return out;
