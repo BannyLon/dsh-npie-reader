@@ -232,17 +232,19 @@ function boundaryLength(text, at) {
 }
 
 /**
- * 朗读切块。
+ * 按句末标点把一段文本切成句子（`speechChunks` 与听书逐句高亮共用同一套边界规则）。
  *
- * ★ 为什么按句子边界切而不是定长切：定长切会把一句话拦腰截断，念出来是两个
- *   半句，中间没有任何停顿。按句末标点切，块与块之间天然有停顿。
- * ★ 超长单句（没有标点的长段落）还是要硬切 —— 但优先切在空白处，见 `pushHard`。
+ * ★ 为什么单独导出：电子书听书要把「正在念的那一句」映射回正文，必须与切块用
+ *   完全相同的断句判据。各写一遍的下场是**切块切在 `。`、高亮切在英文句点**，
+ *   听起来正常、亮着的却是下一句。非中文句末后的空白留在下一句开头（原样保留，
+ *   切块时拼回去仍是原文）；中文句末后的空白直接丢掉（念出来本来就不断句）。
+ *
+ * @param {string} text
+ * @returns {string[]}
  */
-export function speechChunks(text, maxLength = 600) {
-  const limit = Number.isFinite(maxLength) && maxLength > 0 ? maxLength : 600;
+export function splitSentences(text) {
   const clean = String(text ?? '').replace(/\s+/g, ' ').trim();
   if (clean === '') return [];
-
   const sentences = [];
   let start = 0;
   for (let at = 0; at < clean.length; at += 1) {
@@ -260,6 +262,20 @@ export function speechChunks(text, maxLength = 600) {
     at = stop - 1;
   }
   if (start < clean.length) sentences.push(clean.slice(start));
+  return sentences;
+}
+
+/**
+ * 朗读切块。
+ *
+ * ★ 为什么按句子边界切而不是定长切：定长切会把一句话拦腰截断，念出来是两个
+ *   半句，中间没有任何停顿。按句末标点切，块与块之间天然有停顿。
+ * ★ 超长单句（没有标点的长段落）还是要硬切 —— 但优先切在空白处，见 `pushHard`。
+ */
+export function speechChunks(text, maxLength = 600) {
+  const limit = Number.isFinite(maxLength) && maxLength > 0 ? maxLength : 600;
+  const sentences = splitSentences(text);
+  if (sentences.length === 0) return [];
 
   const chunks = [];
   let current = '';

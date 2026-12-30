@@ -57,7 +57,7 @@ import {
   EBOOK_READ_MODES, EBOOK_READ_MODE_ORDER, fontStack, normalizeEbookReadMode,
 } from '../reading-settings.js';
 import { useBookDigest } from './use-digest.js';
-import { nextSleepMinutes, nextSpeechRate, sleepLabel, useEbookSpeech } from './ebook-speech.js';
+import { nextSleepMinutes, nextSpeechRate, sleepLabel, speakingScrollTop, useEbookSpeech } from './ebook-speech.js';
 import { useTranslateJobs } from './translate-hub.js';
 
 /**
@@ -105,8 +105,12 @@ const PREFETCH = 1;
  *
  * ★ 导出只为测试：`test/book-hooks-render.test.mjs` 拿它**真渲**三种读法
  *   （纯函数、无副作用）。它不是对外 API，别从别处 import。
+ *
+ * @param speakingRange - 听书跟随时当前正在念的句子 `{ fromBlock, fromOffset, toBlock, toOffset } | null`
+ *   （2026-12-29）。只给命中的片段挂 `className="npr-ebook-say" data-speaking="true"`，
+ *   样式见 refinements.css。
  */
-export function renderBlocks(blocks, marksByIndex, findsByBlock, zhMap, mode = 'bilingual') {
+export function renderBlocks(blocks, marksByIndex, findsByBlock, zhMap, mode = 'bilingual', speakingRange = null) {
   const out = [];
   /** 全中文模式：有译文的块整块换成译文，没有的块保留原文（见下面 `inZh`）。 */
   const zhOnly = mode === 'translation';
@@ -126,30 +130,58 @@ export function renderBlocks(blocks, marksByIndex, findsByBlock, zhMap, mode = '
    * ★ 两层都有时**并成一次切割**（`splitByOverlays`），不嵌套 `<mark>` ——
    *   理由写在那边的函数头上：嵌套会让断行与 `line-clamp` 跟着变。
    */
-  const fill = (index, text) => {
+  const fill = (index, text, speakSpan = null) => {
     const marks = marksByIndex?.get(index);
     const finds = findsByBlock?.get(index);
     const hasMarks = Array.isArray(marks) && marks.length > 0;
     const hasFinds = Array.isArray(finds) && finds.length > 0;
-    if (!hasMarks && !hasFinds) return text;
-    return splitByOverlays(text, hasMarks ? marks : [], hasFinds ? finds : []).map((slice) => {
+    const hasSpeak = speakSpan !== null;
+    if (!hasMarks && !hasFinds && !hasSpeak) return text;
+    return splitByOverlays(
+      text, hasMarks ? marks : [], hasFinds ? finds : [], hasSpeak ? speakSpan : null,
+    ).map((slice) => {
       const piece = text.slice(slice.from, slice.to);
-      if (slice.tone === null && slice.find !== true) {
+      const spoken = slice.speak === true;
+      const marked = slice.tone !== null || slice.find === true;
+      if (!marked && !spoken) {
         return <span key={`t${slice.from}`}>{piece}</span>;
       }
-      return (
-        <mark key={`m${slice.from}`} className={`npr-ebook-mark${slice.find === true ? ' npr-ebook-find' : ''}`}
-          data-tone={slice.tone === null ? undefined : slice.tone}
-          data-current={slice.find === true ? (slice.current === true ? 'true' : 'false') : undefined}>
-          {piece}
-        </mark>
-      );
+      if (marked) {
+        return (
+          <mark key={`m${slice.from}`}
+            className={`npr-ebook-mark${slice.find === true ? ' npr-ebook-find' : ''}${spoken ? ' npr-ebook-say' : ''}`}
+            data-tone={slice.tone === null ? undefined : slice.tone}
+            data-current={slice.find === true ? (slice.current === true ? 'true' : 'false') : undefined}
+            data-speaking={spoken ? 'true' : undefined}>
+            {piece}
+          </mark>
+        );
+      }
+      return <span key={`s${slice.from}`} className="npr-ebook-say" data-speaking="true">{piece}</span>;
     });
   };
   (Array.isArray(blocks) ? blocks : []).forEach((block, index) => {
     const text = String(block?.x ?? '');
     if (text === '') return;
     const kind = String(block?.k ?? 'p');
+    /**
+     * 当前朗读句子（2026-12-29）：`speakingRange` 是句子的起始块 / 块内原始偏移
+     * （`{ fromBlock, fromOffset, toBlock, toOffset }`，来自 `chunkSentencesFor`）。
+     * ★ 句级而不是块级：600 字一个朗读切块常跨好几段，整块着色会糊成一大片。
+     * ★ 只给命中的片段加 `className="npr-ebook-say"`，与划线 / 搜索命中
+     *   共用 `splitByOverlays` 一次切割，不嵌套 <mark>、不改基础 className。
+     */
+    const speakRaw = speakingRange !== null
+      && index >= speakingRange.fromBlock && index <= speakingRange.toBlock
+      ? {
+        start: Math.max(0, Math.min(text.length,
+          index === speakingRange.fromBlock ? speakingRange.fromOffset : 0)),
+        end: Math.max(0, Math.min(text.length,
+          index === speakingRange.toBlock ? speakingRange.toOffset : text.length)),
+      }
+      : null;
+    const speakSpan = speakRaw !== null && speakRaw.end > speakRaw.start ? speakRaw : null;
+    const speaking = speakSpan !== null;
     /**
      * 这一块的译文（对照 / 全中文都用它）。
      *
@@ -174,7 +206,14 @@ export function renderBlocks(blocks, marksByIndex, findsByBlock, zhMap, mode = '
      * 译文段落上的划线因此不可用 —— 要划线就切回「对照」，见工具条那颗按钮的说明。
      */
     const inZh = zhOnly && zhText !== '' && kind !== 'pre';
-    const content = inZh ? zhText : fill(index, text);
+    /**
+     * ★ 全中文模式：译文的断句与原文对不上（模型译文长度 / 标点都不一致），
+     *   按原文偏移去切译文会把高亮标到无意义的字上。这里只把整块译文包进
+     *   同一个 `npr-ebook-say`，至少有视觉提示；要逐句看请用「对照」或原文。
+     */
+    const content = inZh
+      ? (speaking ? <span className="npr-ebook-say" data-speaking="true">{zhText}</span> : zhText)
+      : fill(index, text, speakSpan);
     /** 对照模式才在原文下面接一段；全中文模式下译文就是正文本身。 */
     const zhNode = (!zhOnly && zhText !== '' && kind !== 'pre')
       ? <span className="npr-ebook-zh">{zhText}</span>
@@ -1219,7 +1258,7 @@ export function BookEbook({
    *   下面 `status === 'error'` 的提前 return **之前**，hook 顺序不会变。
    */
   const ebookSpeech = useEbookSpeech({
-    bookId: book.id, page, text: sectionText, total, notify,
+    bookId: book.id, page, text: sectionText, blocks: section?.blocks ?? null, total, notify,
     onAutoNext: (next) => { setResumeTarget(next); go(next); },
   });
   /**
@@ -1235,6 +1274,47 @@ export function BookEbook({
     setResumeTarget(null);
     resumeFromSaved();
   }, [resumeTarget, status, page, section, resumeFromSaved]);
+
+  /**
+   * 听书跟随（2026-12-29）：正在念的**这一句**滚进视野。
+   *
+   * ★ 依赖用句子的四个坐标字段而不是整个对象：状态机按字段串去重，同一句的
+   *   进度回调不会换新对象；但把对象放进依赖仍是坏习惯（每次 setState 新对象
+   *   都会重跑 effect）。四个基础值比较稳定，也不会被每次重渲染拖着跑。
+   * ★ 滚不滚交给 `speakingScrollTop`：句子已完整落在舒适视野里就返回 null。每句
+   *   都强行居中会让屏幕隔几秒抖一下；用户自己滚回上文看两眼也会被拽走。
+   * ★ 锚点优先取 `[data-speaking="true"]`（当前句子的 `<mark>`，与渲染层同一处
+   *   来源），取不到时退回块起点 `[data-block]`（例如全中文模式或刚切节的一帧）。
+   */
+  const speaking = ebookSpeech.speakingSentence;
+  const speakFromBlock = speaking?.fromBlock ?? -1;
+  const speakFromOffset = speaking?.fromOffset ?? 0;
+  const speakToBlock = speaking?.toBlock ?? -1;
+  const speakToOffset = speaking?.toOffset ?? 0;
+  useEffect(() => {
+    if (speakFromBlock < 0) return;
+    if (status !== 'ready' || section === null || section.n !== page) return;
+    const article = articleRef.current;
+    const stage = stageRef.current;
+    if (article === null || stage === null) return;
+    const mark = article.querySelector('[data-speaking="true"]');
+    const target = mark ?? article.querySelector(`[data-block="${speakFromBlock}"]`);
+    if (target === null) return;
+    const box = target.getBoundingClientRect();
+    const frame = stage.getBoundingClientRect();
+    const top = speakingScrollTop({
+      blockTop: box.top, blockBottom: box.bottom,
+      frameTop: frame.top, frameBottom: frame.bottom,
+      scrollTop: stage.scrollTop, scrollHeight: stage.scrollHeight, clientHeight: stage.clientHeight,
+    });
+    if (top === null || Math.abs(top - stage.scrollTop) < 1) return;
+    const reduce = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches === true;
+    if (typeof stage.scrollTo === 'function') {
+      stage.scrollTo({ top, behavior: reduce ? 'auto' : 'smooth' });
+    } else {
+      stage.scrollTop = top;
+    }
+  }, [speakFromBlock, speakFromOffset, speakToBlock, speakToOffset, status, page, section]);
   /** 导出也只认当前这一节：没有「全书」入口，字数上限在共用层的计划里把着。 */
   const ebookExport = useEbookExport({
     bookId: book.id, page, text: sectionText, title: book.title, notify,
@@ -1666,7 +1746,8 @@ export function BookEbook({
                     切节那一帧宁可暂时不显示译文，也不要显示上一节的 —— 后者每一段
                     都错位，而用户没有任何线索能看出来。
                 */}
-                {renderBlocks(section.blocks, marksByIndex, findsByBlock, zhState.n === page ? zhState.map : null, readMode)}
+                {renderBlocks(section.blocks, marksByIndex, findsByBlock, zhState.n === page ? zhState.map : null, readMode,
+                  ebookSpeech.speakingSentence)}
                 {/* 划词气泡。★ 放在 `article` 里面而不是外面：正文是可滚动的，
                     放外面就得自己算滚动偏移 —— 滚两屏之后气泡会留在原地。 */}
                 {quote !== null && quotePlacement !== null && (
@@ -1796,7 +1877,11 @@ export function BookEbook({
                   ? <Icon name="pause" size={16} />
                   : <Icon name="play" size={16} />}
                 <span className="npr-book-fab-label">
-                  {ebookSpeech.phase === 'playing' ? '暂停' : '听本节'}
+                  {/* ★ 暂停中要写「继续」而不是「听本节」：点一下走的是 resume()
+                      （接着念原来那一轮，音色 / 切片都是旧的）。写「听本节」会让
+                      用户以为会按新设置重来 —— 在设置里换了声音后尤其明显。 */}
+                  {ebookSpeech.phase === 'playing' ? '暂停'
+                    : ebookSpeech.phase === 'paused' ? '继续' : '听本节'}
                 </span>
               </button>
               {/* 「语速」：点一下换档 慢 → 正常 → 快 → 很快 → 慢。

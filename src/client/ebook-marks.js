@@ -153,7 +153,7 @@ export function marksForBlock(items, span, length) {
  * @param marks `[{ id, tone, start, end }]`（块内偏移）
  * @param finds `[{ start, end, current }]`（块内偏移，来自书内搜索）
  */
-export function splitByOverlays(text, marks, finds) {
+export function splitByOverlays(text, marks, finds, speak = null) {
   const source = String(text ?? '');
   const clamp = (value) => Math.max(0, Math.min(source.length, Number(value)));
   const marksList = (Array.isArray(marks) ? marks : [])
@@ -171,12 +171,23 @@ export function splitByOverlays(text, marks, finds) {
       current: find?.current === true,
     }))
     .filter(find => Number.isInteger(find.start) && Number.isInteger(find.end) && find.end > find.start);
-  if (marksList.length === 0 && findsList.length === 0) {
+  /**
+   * 听书逐句高亮（2026-12-29）：与划线 / 搜索命中共用一次切割，**不嵌套 <mark>**。
+   * 传 `null` / 不传时输出对象保持老形状（有测试 deepEqual 它），只有传了才带 `speak` 布尔。
+   */
+  const speakRaw = speak === null || speak === undefined ? null : {
+    start: clamp(speak?.start),
+    end: clamp(speak?.end),
+  };
+  const speakSpan = speakRaw !== null && Number.isInteger(speakRaw.start) && Number.isInteger(speakRaw.end)
+    && speakRaw.end > speakRaw.start ? speakRaw : null;
+  if (marksList.length === 0 && findsList.length === 0 && speakSpan === null) {
     return [{ from: 0, to: source.length, tone: null, id: '', find: false, current: false }];
   }
   const points = new Set([0, source.length]);
   for (const item of marksList) { points.add(item.start); points.add(item.end); }
   for (const item of findsList) { points.add(item.start); points.add(item.end); }
+  if (speakSpan !== null) { points.add(speakSpan.start); points.add(speakSpan.end); }
   const sorted = [...points].sort((a, b) => a - b);
   const out = [];
   for (let i = 0; i < sorted.length - 1; i += 1) {
@@ -189,13 +200,17 @@ export function splitByOverlays(text, marks, finds) {
     const current = hits.some(item => item.current);
     const tone = mark === null ? null : mark.tone;
     const id = mark === null ? '' : mark.id;
+    const speaking = speakSpan !== null && speakSpan.start <= from && speakSpan.end >= to;
     const last = out[out.length - 1];
     if (last !== undefined && last.tone === tone && last.id === id
-      && last.find === find && last.current === current) {
+      && last.find === find && last.current === current
+      && (speakSpan === null || last.speak === speaking)) {
       last.to = to;
       continue;
     }
-    out.push({ from, to, tone, id, find, current });
+    out.push(speakSpan === null
+      ? { from, to, tone, id, find, current }
+      : { from, to, tone, id, find, current, speak: speaking });
   }
   return out;
 }

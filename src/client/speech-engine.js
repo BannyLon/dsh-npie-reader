@@ -134,6 +134,24 @@ export function createCloudPlayer({ fetchAudio, createAudio, onState = () => {},
     void playAt(target, target.index + 1);
   });
 
+  /**
+   * 块内进度（2026-12-29）：逐句跟随高亮要知道这一块念到哪了。
+   *
+   * ★ 用 `currentTime / duration`：TTS 音频语速在块内基本均匀，按播放时长取比例
+   *   比按句数猜稳；`playbackRate` 变速不改变这个比例（分子分母都是媒体时间）。
+   * ★ 拿不到 duration（元数据未就绪 / 某些流）时不报，高亮停在块首句，不抛错。
+   * ★ 只报「当前块内的比例」，不碰断点：断点仍只在真正换块时更新。
+   */
+  audio.addEventListener('timeupdate', () => {
+    const target = run;
+    if (target === null || target.cancelled || target.index < 0) return;
+    const duration = Number(audio.duration);
+    const current = Number(audio.currentTime);
+    if (!Number.isFinite(duration) || duration <= 0 || !Number.isFinite(current)) return;
+    const fraction = Math.min(0.999, Math.max(0, current / duration));
+    target.options?.onProgress?.(target.index, fraction);
+  });
+
   audio.addEventListener('error', () => {
     const target = run;
     if (target === null || target.cancelled) return;

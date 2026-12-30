@@ -20,8 +20,9 @@ import { createHash } from 'node:crypto';
 import { mkdir, readFile, readdir, stat, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
-  MIMO_ENDPOINT, MIMO_MODEL, MIMO_STYLE_PROMPT,
+  MIMO_ENDPOINT, MIMO_MODEL,
   NEUTTS_VOICE_DEFAULT, SILICON_ENDPOINT, SILICON_MODEL, SPEECH_CHUNK_MAX,
+  mimoStylePromptOrDefault, normalizeMimoStylePrompt,
   normalizeMimoVoice, normalizeNeuttsVoice, normalizeSiliconVoice, siliconVoiceParam,
   speechBytes, synthSpeedForEngine,
 } from '../speech.js';
@@ -52,9 +53,19 @@ export class SpeechError extends Error {
   }
 }
 
-/** 缓存文件名：模型 + 音色 + 语速 + 文本的 sha1。 */
-function cacheKeyOf({ model, voice, speed, text }) {
-  return createHash('sha1').update(`${model}\u0000${voice}\u0000${speed}\u0000${text}`, 'utf8').digest('hex');
+/**
+ * 缓存文件名：模型 + 音色 + 语速 + 文本（+ 风格指令）的 sha1。
+ *
+ * ★ 2026-12-30：MiMo 的自定义风格指令会改变合成结果，必须进键，否则改了指令
+ *   仍命中旧缓存，用户听到的是**上一版指令**的声音，且界面看不出任何异常。
+ * ★ 默认指令（或非 MiMo 引擎）时 style 为空串、**不追加字段**：保持既有缓存键
+ *   不变，升级不会让已付过费的云端缓存整批失效。
+ */
+function cacheKeyOf({ model, voice, speed, text, style = '' }) {
+  const base = `${model}\u0000${voice}\u0000${speed}\u0000${text}`;
+  return createHash('sha1')
+    .update(style === '' ? base : `${base}\u0000${style}`, 'utf8')
+    .digest('hex');
 }
 
 /**
@@ -89,6 +100,7 @@ function describeHttpError(status, bodyText, engine = 'siliconflow', apiKey = ''
  * @param {{
  *   getApiKey: () => string,
  *   getMimoApiKey?: () => string,
+ *   getMimoStylePrompt?: () => string,
  *   cacheDir: string,
  *   log?: (message: string) => void,
  *   fetchImpl?: typeof fetch,
@@ -98,9 +110,12 @@ function describeHttpError(status, bodyText, engine = 'siliconflow', apiKey = ''
  *   传值的话要重启插件才行（而设置页会显示「已保存」，于是这是个静默的假象）。
  *   ★ `neutts` 是可选的本机合成器（0.94.0）：两种引擎共用同一份缓存与 inflight 去重，
  *     但缓存 key 必须带引擎标识，否则「同一段话选云端 / 选本地」会互相命中对方音频。
+ *   ★ `getMimoStylePrompt`（2026-12-30）同样传函数：用户在设置里改完风格指令，
+ *     下一次合成就要用新的；传值会一直用启动时那份旧指令。
  */
 export function createSpeechSynth({
-  getApiKey, getMimoApiKey = () => '', cacheDir, log = () => {}, fetchImpl = globalThis.fetch, neutts = null,
+  getApiKey, getMimoApiKey = () => '', getMimoStylePrompt = () => '',
+  cacheDir, log = () => {}, fetchImpl = globalThis.fetch, neutts = null,
 }) {
   /** 同一段文本正在合成时，第二个请求挂到同一个 Promise 上，不重复计费。 */
   const inflight = new Map();
@@ -155,9 +170,15 @@ export function createSpeechSynth({
         : normalizeSiliconVoice(request?.voice);
     const speed = synthSpeedForEngine(engine, request?.speed);
     const cacheModel = engine === 'neutts' ? 'neutts-mini-1' : engine === 'mimo' ? MIMO_MODEL : SILICON_MODEL;
+    // ★ 自定义风格指令（2026-12-30）：只有 MiMo 有。`customStyle` 为空 = 用默认指令，
+    //   此时缓存键与旧版一致；非空才追加进缓存键（见 `cacheKeyOf`）。
+    const customStyle = engine === 'mimo' && typeof getMimoStylePrompt === 'function'
+      ? normalizeMimoStylePrompt(getMimoStylePrompt())
+      : '';
+    const stylePrompt = engine === 'mimo' ? mimoStylePromptOrDefault(customStyle) : '';
     const key = cacheKeyOf({
       model: cacheModel,
-      voice, speed, text,
+      voice, speed, text, style: customStyle,
     });
 
     const cached = await readCache(key);
@@ -210,7 +231,7 @@ export function createSpeechSynth({
               body: JSON.stringify({
                 model: MIMO_MODEL,
                 messages: [
-                  { role: 'user', content: MIMO_STYLE_PROMPT },
+                  { role: 'user', content: stylePrompt },
                   { role: 'assistant', content: text },
                 ],
                 audio: { format: 'mp3', voice },

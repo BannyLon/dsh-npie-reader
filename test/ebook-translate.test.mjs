@@ -260,10 +260,10 @@ describe('接线：判据真的接进了渲染与宿主', () => {
   });
 
   it('★ renderBlocks 收到了译文 map（漏传则对照永远不显示）', () => {
-    assert.match(client, /function renderBlocks\(blocks, marksByIndex, findsByBlock, zhMap, mode = 'bilingual'\)/,
-      'renderBlocks 没接 zhMap / mode 参数 —— 读法菜单点了不会有任何变化');
-    assert.match(client, /renderBlocks\(section\.blocks, marksByIndex, findsByBlock, zhState\.n === page \? zhState\.map : null, readMode\)/,
-      '渲染时没把译文 map 与读法传进 renderBlocks，或丢了「这份译文属于当前节」的护栏');
+    assert.match(client, /function renderBlocks\(blocks, marksByIndex, findsByBlock, zhMap, mode = 'bilingual', speakingRange = null\)/,
+      'renderBlocks 没接 zhMap / mode / speakingRange 参数 —— 读法菜单点了不会有任何变化，听书高亮也画不出来');
+    assert.match(client, /renderBlocks\(section\.blocks, marksByIndex, findsByBlock, zhState\.n === page \? zhState\.map : null, readMode,\s*ebookSpeech.speakingSentence\)/,
+      '渲染时没把译文 map、读法与当前朗读句子传进 renderBlocks，或丢了「这份译文属于当前节」的护栏');
   });
 
   it('★ 切节那一帧不许显示上一节的译文（`zhState.n === page`）', () => {

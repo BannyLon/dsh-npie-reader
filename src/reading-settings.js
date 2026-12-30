@@ -1,6 +1,7 @@
 /** Reading appearance: shared defaults, options, and validation for both halves. */
 import { AI_MODEL_DEFAULT, isValidAiModel } from './ai-model.js';
 import { LIBRARY_PATH_DEFAULT, normalizeBookSources, normalizeLibraryListIds } from './library.js';
+import { MIMO_STYLE_PROMPT_MAX } from './speech.js';
 
 export const READING_DEFAULTS = {
   readingTheme: 'auto',
@@ -132,6 +133,14 @@ export const READING_DEFAULTS = {
    *   界面只看 `GET /speech/config` 回的掩码。
    */
   mimoApiKey: '',
+  /**
+   * 小米 MiMo 的自定义风格指令（2026-12-30）。空串 = 用默认旁白指令。
+   *
+   * ★ 写者是 `POST /speech/config`，登记在 `settings-patch.js` 的
+   *   `LIVE_WRITTEN_SETTINGS` 里 —— 与 `mimoApiKey` 一对，防止设置弹窗的
+   *   旧快照提交回来把它清空。
+   */
+  mimoStylePrompt: '',
   /**
    * 字幕翻成中文用哪条路（0.84.0）：`auto` / `google` / `model`。
    *
@@ -380,6 +389,12 @@ export function validateSettings(patch = {}) {
       if (typeof value !== 'string') throw new Error('API Key 必须是字符串');
       if (value.length > 200) throw new Error('API Key 最长 200 字符');
       if (value !== '' && !/^[\x21-\x7e]+$/.test(value)) throw new Error('API Key 里有非法字符');
+    } else if (key === 'mimoStylePrompt') {
+      // ★ 2026-12-30：自定义风格指令。与 `POST /speech/config` 同一套判据
+      //   （长度上限取自 speech.js 的同一个常量，不在这里抄数字）。
+      if (typeof value !== 'string') throw new Error('风格指令必须是字符串');
+      if (value.length > MIMO_STYLE_PROMPT_MAX) throw new Error(`风格指令最长 ${MIMO_STYLE_PROMPT_MAX} 字符`);
+      if (/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/.test(value)) throw new Error('风格指令里有控制字符');
     } else if (key === 'aiModel' || key === 'digestModel') {
       // ★ 判据与 `parseAiModel` 同源（都走 `isValidAiModel`）。两处各写一遍的话，
       //   会出现「设置页存下来了、宿主解析成 null」⇒ 静默回退到默认模型，

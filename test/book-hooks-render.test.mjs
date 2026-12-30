@@ -535,4 +535,59 @@ describe('★ 读法三态：原文 / 对照 / 译文（0.65.0）', () => {
         new Map([[0, '四月里一个晴朗寒冷的日子。']]), 'bilingual')));
     assert.match(forced, /It was a bright cold day\./, '变异没生效 —— 这条反向对照是空转');
   });
+
+  /**
+   * 听书跟随（2026-12-29）：只给**当前这一句**挂 `npr-ebook-say` + `data-speaking`。
+   * ★ 真渲 `renderBlocks`：偏移端点错一位（右开写成右闭）只有看渲染结果才抓得到。
+   */
+  it('★ 听书跟随：只有当前句子那一段挂 data-speaking="true"，同块其它句子不亮', () => {
+    const blocks = blocksOf(
+      { k: 'p', x: '第一句。第二句。' },
+      { k: 'h2', x: '第二段标题' },
+      { k: 'q', x: '引用。' },
+    );
+    const first = textOf(blocks, null, null, null, 'original',
+      { fromBlock: 0, fromOffset: 0, toBlock: 0, toOffset: 4 });
+    assert.equal((first.match(/data-speaking="true"/g) ?? []).length, 1);
+    assert.match(first, /<span class="npr-ebook-say" data-speaking="true">第一句。<\/span>/);
+    assert.doesNotMatch(first, /data-speaking="true">第二句。/);
+    assert.doesNotMatch(first, /<h2[^>]*data-speaking/, '只有命中句子的块才该亮，别的块不该亮');
+
+    // 切到同一块里的第二句：偏移按原始文本算，不是按非空白字符算
+    const second = textOf(blocks, null, null, null, 'original',
+      { fromBlock: 0, fromOffset: 4, toBlock: 0, toOffset: 8 });
+    assert.match(second, /<span class="npr-ebook-say" data-speaking="true">第二句。<\/span>/);
+    assert.doesNotMatch(second, /data-speaking="true">第一句。/);
+
+    // 标题 / 引用等块同样按块内偏移点亮
+    const quote = textOf(blocks, null, null, null, 'original',
+      { fromBlock: 2, fromOffset: 0, toBlock: 2, toOffset: 3 });
+    assert.match(quote, /<blockquote[^>]*><span class="npr-ebook-say" data-speaking="true">引用。<\/span><\/blockquote>/);
+
+    // 反向对照：没有在听时一个属性都不该出现（否则整页永远亮着）
+    const idle = textOf(blocks, null, null, null, 'original', null);
+    assert.doesNotMatch(idle, /data-speaking|npr-ebook-say/);
+  });
+
+  it('★ 听书高亮与用户划线 / 搜索命中同层：不嵌套 <mark>，只多一个类和一个属性', () => {
+    const blocks = blocksOf({ k: 'p', x: '第一句。第二句。' });
+    const marks = new Map([[0, [{ id: 'm1', tone: 'yellow', start: 0, end: 8 }]]]);
+    const html = textOf(blocks, marks, null, null, 'original',
+      { fromBlock: 0, fromOffset: 0, toBlock: 0, toOffset: 4 });
+    assert.equal((html.match(/data-speaking="true"/g) ?? []).length, 1);
+    assert.match(html, /<mark[^>]*class="npr-ebook-mark npr-ebook-say"[^>]*data-speaking="true">第一句。<\/mark>/);
+    assert.match(html, /<mark[^>]*class="npr-ebook-mark"[^>]*>第二句。<\/mark>/);
+    assert.doesNotMatch(html, /<mark[^>]*><mark/);
+  });
+
+  it('★ 全中文模式：译文无法按原文偏移切句，退化为整块译文高亮（不标错字）', () => {
+    const html = textOf(
+      blocksOf({ k: 'p', x: 'Original paragraph.' }, { k: 'p', x: 'Second one.' }),
+      null, null, new Map([[0, '译文段落。']]), 'translation',
+      { fromBlock: 0, fromOffset: 0, toBlock: 0, toOffset: 8 },
+    );
+    assert.match(html, /<p[^>]*data-block="0"[^>]*><span class="npr-ebook-say" data-speaking="true">译文段落。<\/span><\/p>/);
+    assert.equal((html.match(/data-speaking="true"/g) ?? []).length, 1);
+    assert.doesNotMatch(html, /data-speaking="true">Second one\./);
+  });
 });

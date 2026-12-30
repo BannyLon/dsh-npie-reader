@@ -94,7 +94,7 @@ describe('声音下拉：两组分开，云端在前', () => {
     assert.ok(groups.remote.length > 0, '前置条件：硅基流动已配 Key');
   });
 
-  it('配了 MiMo Key 才列出四个中文音色，且 value 带 mimo: 前缀不与其他组冲突', () => {
+  it('配了 MiMo Key 才列出 MiMo 预置音色，且 value 带 mimo: 前缀不与其他组冲突', () => {
     const groups = speechVoiceGroups({
       voices: localVoices,
       cloud: { configured: false, mimo: { configured: true, voices: MIMO_VOICES } },

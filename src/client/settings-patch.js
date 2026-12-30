@@ -42,7 +42,7 @@
  *     窗口时真会发生），点「保存」就会用旧快照把他的选择盖回去 —— 界面只说
  *     「设置已保存」。与 `ebookReadMode` 同一条判据：**谁在写，就由谁独占**。
  */
-export const LIVE_WRITTEN_SETTINGS = Object.freeze(['bookSources', 'libraryListIds', 'speechApiKey', 'mimoApiKey', 'ebookReadMode', 'asrApiKey', 'asrModelId']);
+export const LIVE_WRITTEN_SETTINGS = Object.freeze(['bookSources', 'libraryListIds', 'speechApiKey', 'mimoApiKey', 'mimoStylePrompt', 'ebookReadMode', 'asrApiKey', 'asrModelId']);
 
 /**
  * 交给宿主 `saveSettings` 的 patch：整份 settings 去掉别人在写的字段。

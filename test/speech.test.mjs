@@ -22,8 +22,9 @@ import {
   SPEECH_API_PREFIX, SPEECH_CHUNK_MAX, estimateSpeechCost, isSiliconVoice, maskApiKey,
   normalizeSiliconVoice, normalizeSpeechSpeed, parseSpeechVoice, siliconVoiceParam,
   speechBytes, speechVoiceValue,
-  MIMO_ENDPOINT, MIMO_MODEL, MIMO_PREFIX, MIMO_VOICES, MIMO_VOICE_DEFAULT,
-  isHostSpeechEngine, isMimoVoice, isSpeechEngineConfigured, normalizeMimoVoice,
+  MIMO_ENDPOINT, MIMO_MODEL, MIMO_PREFIX, MIMO_STYLE_PROMPT, MIMO_STYLE_PROMPT_MAX, MIMO_VOICES,
+  MIMO_VOICE_DEFAULT, isHostSpeechEngine, isMimoVoice, isSpeechEngineConfigured,
+  mimoStylePromptOrDefault, normalizeMimoStylePrompt, normalizeMimoVoice,
   speechUsesPlaybackRate, synthSpeedForEngine,
 } from '../src/speech.js';
 import { SpeechError, createSpeechSynth } from '../src/host/speech.js';
@@ -75,11 +76,12 @@ function fakeFetch(plan) {
   return { impl, calls };
 }
 
-function makeSynth({ apiKey = 'sk-test-1234', mimoKey = '', plan = [{}], dir } = {}) {
+function makeSynth({ apiKey = 'sk-test-1234', mimoKey = '', mimoStyle = '', plan = [{}], dir } = {}) {
   const { impl, calls } = fakeFetch(plan);
   const synth = createSpeechSynth({
     getApiKey: () => apiKey,
     getMimoApiKey: () => mimoKey,
+    getMimoStylePrompt: () => mimoStyle,
     cacheDir: dir,
     fetchImpl: impl,
   });
@@ -312,24 +314,29 @@ function fakeRes() {
   };
 }
 
-function makeRoutes({ apiKey = '', mimoKey = '', synth } = {}) {
+function makeRoutes({ apiKey = '', mimoKey = '', mimoStyle = '', synth } = {}) {
   let key = apiKey;
   const saved = [];
   let mKey = mimoKey;
   const mSaved = [];
+  let mStyle = mimoStyle;
+  const sSaved = [];
   const dir = synth ?? null;
   const routes = makeSpeechRoutes({
     synth: dir ?? createSpeechSynth({
-      getApiKey: () => key, getMimoApiKey: () => mKey, cacheDir: '/nonexistent-npie-test',
+      getApiKey: () => key, getMimoApiKey: () => mKey, getMimoStylePrompt: () => mStyle,
+      cacheDir: '/nonexistent-npie-test',
     }),
     getApiKey: () => key,
     setApiKey: async (next) => { key = next; saved.push(next); },
     getMimoApiKey: () => mKey,
     setMimoApiKey: async (next) => { mKey = next; mSaved.push(next); },
+    getMimoStylePrompt: () => mStyle,
+    setMimoStylePrompt: async (next) => { mStyle = next; sSaved.push(next); },
   });
   return {
     handler: routes[0].handler, route: routes[0], saved, keyOf: () => key,
-    mSaved, mKeyOf: () => mKey,
+    mSaved, mKeyOf: () => mKey, sSaved, styleOf: () => mStyle,
   };
 }
 
@@ -594,6 +601,29 @@ describe('0.55：播放引擎', () => {
     assert.equal(player.active, false);
     assert.equal(audio.playCount, 0);
   });
+
+  it('★ 块内进度：timeupdate 按 currentTime/duration 回传比例（逐句高亮用）', async () => {
+    const { player, audio } = makePlayer();
+    audio.duration = 10;
+    audio.currentTime = 2.5;
+    const seen = [];
+    player.play(['一', '二'], {
+      voice: 'claire', speed: 1,
+      onProgress: (index, fraction) => seen.push([index, fraction]),
+    });
+    await tick();
+    audio.emit('timeupdate');
+    assert.deepEqual(seen.at(-1), [0, 0.25]);
+    audio.currentTime = 99;
+    audio.emit('timeupdate');
+    assert.deepEqual(seen.at(-1), [0, 0.999], '比例必须夹在 [0, 0.999]：整数 1 会被当成整块播完');
+    // 拿不到时长时不报（不能让 NaN 流入进度）
+    audio.duration = Number.NaN;
+    const before = seen.length;
+    audio.emit('timeupdate');
+    assert.equal(seen.length, before);
+    player.stop();
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -664,8 +694,10 @@ function mimoJson(buf = MIMO_MP3) {
 
 describe('MiMo：共用判据与前缀', () => {
   it('音色前缀 mimo: 能往返（中文 Voice ID 原样保留），非法音色落到默认冰糖', () => {
-    assert.equal(MIMO_VOICES.length, 4);
-    assert.deepEqual(MIMO_VOICES.map(v => v.id), ['冰糖', '茉莉', '苏打', '白桦']);
+    // ★ 官方预置表：4 个中文 + 4 个英文（另有别名 mimo_default，刻意不列）
+    assert.equal(MIMO_VOICES.length, 8);
+    assert.deepEqual(MIMO_VOICES.map(v => v.id), ['冰糖', '茉莉', '苏打', '白桦', 'Mia', 'Chloe', 'Milo', 'Dean']);
+    assert.ok(MIMO_VOICES.slice(4).every(v => v.label.includes('英文')), '英文音色必须在标签里写明，否则用户会拿它念中文');
     for (const v of MIMO_VOICES) {
       const value = speechVoiceValue('mimo', v.id);
       assert.equal(value, `${MIMO_PREFIX}${v.id}`);
@@ -698,6 +730,15 @@ describe('MiMo：共用判据与前缀', () => {
     assert.deepEqual(validateSettings({ mimoApiKey: 'sk-mimo-123' }), { mimoApiKey: 'sk-mimo-123' });
     assert.throws(() => validateSettings({ mimoApiKey: 'sk-中文' }), /非法字符/);
     assert.throws(() => validateSettings({ mimoApiKey: 123 }), /字符串/);
+  });
+
+  it('validateSettings 接受自定义风格指令（限制长度 / 拒控制字符），且其写者登记在 LIVE_WRITTEN_SETTINGS', () => {
+    assert.equal(READING_DEFAULTS.mimoStylePrompt, '');
+    assert.deepEqual(validateSettings({ mimoStylePrompt: '用温柔的语气朗读。' }), { mimoStylePrompt: '用温柔的语气朗读。' });
+    assert.throws(() => validateSettings({ mimoStylePrompt: '字'.repeat(MIMO_STYLE_PROMPT_MAX + 1) }), /最长/);
+    assert.throws(() => validateSettings({ mimoStylePrompt: '语气\u0007轻快' }), /控制字符/);
+    assert.throws(() => validateSettings({ mimoStylePrompt: 42 }), /字符串/);
+    assert.ok(LIVE_WRITTEN_SETTINGS.includes('mimoStylePrompt'), '设置弹窗的旧快照会把自定义风格指令覆盖掉');
   });
 });
 
@@ -744,6 +785,32 @@ describe('MiMo：宿主合成器', () => {
     const s2 = makeSynth({ mimoKey: 'mimo-key-123', dir: dir2, plan: [{ status: 200, body: mimoJson() }] });
     await s2.synth.synthesize({ engine: 'mimo', text: '测试', voice: '不存在音色' });
     assert.deepEqual(s2.calls[0].body.audio, { format: 'mp3', voice: MIMO_VOICE_DEFAULT });
+  });
+
+  it('★ 自定义风格指令进 user 消息与缓存键：留空回落默认旁白，换指令不命中旧缓存', async () => {
+    const dir = await tempDir();
+    const a = makeSynth({ mimoKey: 'mimo-key', mimoStyle: '用温柔、稍慢的语气朗读，句尾轻收。', dir, plan: [{ status: 200, body: mimoJson() }] });
+    await a.synth.synthesize({ engine: 'mimo', text: '夜已经深了。', voice: '冰糖' });
+    assert.equal(a.calls.length, 1);
+    assert.equal(a.calls[0].body.messages[0].content, '用温柔、稍慢的语气朗读，句尾轻收。');
+    assert.equal(a.calls[0].body.messages[1].content, '夜已经深了。', '正文仍然只能进 assistant 消息');
+
+    // 同一目录、不同指令：必须重新合成，不能命中上一条缓存
+    const b = makeSynth({ mimoKey: 'mimo-key', mimoStyle: '用低沉、悬疑的语气朗读。', dir, plan: [{ status: 200, body: mimoJson(MIMO_MP3_2) }] });
+    await b.synth.synthesize({ engine: 'mimo', text: '夜已经深了。', voice: '冰糖' });
+    assert.equal(b.calls.length, 1, '改了风格指令仍然命中旧缓存 —— 用户听到的是上一版指令的声音');
+
+    // 留空（或全是空白）：回落默认旁白指令，不把空串发给上游
+    const c = makeSynth({ mimoKey: 'mimo-key', mimoStyle: '   \n ', dir, plan: [{ status: 200, body: mimoJson() }] });
+    await c.synth.synthesize({ engine: 'mimo', text: '夜已经深了。', voice: '冰糖' });
+    assert.equal(c.calls.length, 1);
+    assert.equal(c.calls[0].body.messages[0].content, MIMO_STYLE_PROMPT);
+
+    // 规范化：控制字符剔除、换行保留（导演模式就是分段的）
+    assert.equal(normalizeMimoStylePrompt(' 第一行\u0007\n第二行 '), '第一行\n第二行');
+    assert.equal(mimoStylePromptOrDefault(''), MIMO_STYLE_PROMPT);
+    assert.equal(mimoStylePromptOrDefault('照念即可'), '照念即可');
+    assert.equal(MIMO_STYLE_PROMPT_MAX, 600);
   });
 
   it('★ MiMo 按 1× 合成与缓存：换语速命中同一缓存，且不与硅基流动串缓存', async () => {
@@ -824,6 +891,58 @@ describe('MiMo：朗读路由', () => {
     assert.equal(res.json.mimo.pricePerKb, 0);
     assert.equal(res.json.mimo.voices.length, MIMO_VOICES.length);
     assert.ok(!res.body.toString('utf8').includes(raw), 'GET /config 泄露了 MiMo Key 原文');
+  });
+
+  it('★ POST/GET /config：风格指令可读写、去控制字符、超长与非 mimo 一律拒', async () => {
+    const { handler, sSaved, styleOf, saved, mSaved } = makeRoutes({ apiKey: 'sk-keep' });
+
+    const initial = fakeRes();
+    await handler(fakeReq(), initial);
+    assert.equal(initial.json.mimo.stylePrompt, '');
+    assert.equal(initial.json.mimo.stylePromptDefault, MIMO_STYLE_PROMPT);
+    assert.equal(initial.json.mimo.stylePromptMax, MIMO_STYLE_PROMPT_MAX);
+
+    const ok = fakeRes();
+    await handler(fakeReq({
+      method: 'POST',
+      body: JSON.stringify({ engine: 'mimo', stylePrompt: '  用轻快上扬的语气。\u0007  ' }),
+    }), ok);
+    assert.equal(ok.status, 200);
+    assert.deepEqual(sSaved, ['用轻快上扬的语气。'], '控制字符没剔掉 / 空白没修剪');
+    assert.equal(styleOf(), '用轻快上扬的语气。');
+    assert.equal(ok.json.mimo.stylePrompt, '用轻快上扬的语气。');
+    assert.deepEqual(saved, [], '写风格指令时改动了硅基流动的 Key');
+    assert.deepEqual(mSaved, [], '写风格指令时改动了 MiMo 的 Key');
+
+    const tooLong = fakeRes();
+    await handler(fakeReq({
+      method: 'POST',
+      body: JSON.stringify({ engine: 'mimo', stylePrompt: '字'.repeat(MIMO_STYLE_PROMPT_MAX + 1) }),
+    }), tooLong);
+    assert.equal(tooLong.status, 400);
+    assert.match(tooLong.json.error, /太长/);
+    assert.equal(sSaved.length, 1, '超长指令不应该写盘');
+
+    const wrongEngine = fakeRes();
+    await handler(fakeReq({
+      method: 'POST', body: JSON.stringify({ engine: 'siliconflow', stylePrompt: '语气轻快' }),
+    }), wrongEngine);
+    assert.equal(wrongEngine.status, 400);
+
+    const mixed = fakeRes();
+    await handler(fakeReq({
+      method: 'POST', body: JSON.stringify({ engine: 'mimo', apiKey: 'mimo-key', stylePrompt: '语气轻快' }),
+    }), mixed);
+    assert.equal(mixed.status, 400, '一次改两项无法判断哪项失败，应当拒绝');
+
+    // 空串 = 恢复默认（写入空串，不是不写）
+    const reset = fakeRes();
+    await handler(fakeReq({
+      method: 'POST', body: JSON.stringify({ engine: 'mimo', stylePrompt: '   ' }),
+    }), reset);
+    assert.equal(reset.status, 200);
+    assert.deepEqual(sSaved, ['用轻快上扬的语气。', '']);
+    assert.equal(reset.json.mimo.stylePrompt, '');
   });
 
   it('POST /config 带 engine: mimo 只写 MiMo 的 Key，不碰硅基流动的 Key', async () => {

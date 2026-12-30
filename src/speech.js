@@ -157,6 +157,15 @@ export const MIMO_VOICES = [
   { id: '茉莉', label: '茉莉（女声）', gender: 'female' },
   { id: '苏打', label: '苏打（男声）', gender: 'male' },
   { id: '白桦', label: '白桦（男声）', gender: 'male' },
+  /**
+   * 2026-12-30：官方「精品音色列表」共 9 个 Voice ID（8 个具名 + `mimo_default`）。
+   * 中文只有上面 4 个，下面 4 个是英文音色 —— 读英文原文或中英混排时可选。
+   * ★ 标签里写明「英文」：拿英文音色念中文正文大概率带明显口音，用户要能一眼避开。
+   */
+  { id: 'Mia', label: 'Mia（英文 · 女声）', gender: 'female' },
+  { id: 'Chloe', label: 'Chloe（英文 · 女声）', gender: 'female' },
+  { id: 'Milo', label: 'Milo（英文 · 男声）', gender: 'male' },
+  { id: 'Dean', label: 'Dean（英文 · 男声）', gender: 'male' },
 ];
 
 export const MIMO_VOICE_DEFAULT = '冰糖';
@@ -169,6 +178,39 @@ export const MIMO_VOICE_DEFAULT = '冰糖';
  *   必须叮嘱模型逐字照念、不要当错别字「纠正」回去。
  */
 export const MIMO_STYLE_PROMPT = '用平静、自然、清晰的有声书旁白语气逐字朗读，语速适中，不要夸张的情绪起伏，不要改字或纠正用词。';
+
+/**
+ * 自定义风格指令的长度上限（2026-12-30）。
+ *
+ * ★ 600 字：官方示例从一句话（约 30 字）到「导演模式」三段式（约 200–300 字）
+ *   都在这之内；再长不会更准，反而每次请求都在为它付 token。
+ * ★ 这是**用户自己写给模型的自然语言**，不是凭证，但它会进 `user` 消息与缓存键，
+ *   所以仍然限制长度并剔除控制字符（见 `normalizeMimoStylePrompt`）。
+ */
+export const MIMO_STYLE_PROMPT_MAX = 600;
+
+/**
+ * 规范化自定义风格指令。
+ *
+ * 空串表示「用默认旁白指令」（`MIMO_STYLE_PROMPT`），不是「不传风格」——
+ * 默认那句里「不要改字或纠正用词」是多音字同音替换（`speech-pronunciation.js`）
+ * 能生效的前提，不能因为用户没填就被拿掉。
+ * 保留换行：官方的导演模式（【角色】【场景】【指导】）就是分段的。
+ */
+export function normalizeMimoStylePrompt(value) {
+  if (typeof value !== 'string') return '';
+  return value
+    .replace(/\r\n?/g, '\n')
+    // 控制字符（保留 \n \t）：JSON / HTTP 头里混进这些字符只会让上游回 4xx
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+    .trim();
+}
+
+/** 实际交给上游 `user` 消息的那一句：自定义为空时落到默认旁白指令。 */
+export function mimoStylePromptOrDefault(value) {
+  const custom = normalizeMimoStylePrompt(value);
+  return custom === '' ? MIMO_STYLE_PROMPT : custom;
+}
 
 /**
  * MiMo TTS 当前单价（元 / 千 UTF-8 字节）。

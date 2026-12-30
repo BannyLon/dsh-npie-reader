@@ -1,6 +1,36 @@
 # Changelog
 
-## 0.94.0 — 2026-12-29 — 朗读接入小米 MiMo
+## 0.94.0 — 2026-12-30 — 朗读接入小米 MiMo 与听书逐句跟随
+
+### 电子书听书：逐句高亮与自动滚动
+
+「听本节」播放时，只给**正在念的那一句**标一层浅色荧光笔痕（`.npr-ebook-say`，不铺整块
+底色、不画左竖线），当前句不在舒适视野区时自动滚到视口上方约 30%；已完整可见就不滚，
+停播 / 播完 / 换节立刻收掉。逐句跟随，不做字级跟读。
+
+- `splitSentences`（`article-speech.js`）从 `speechChunks` 抽出，切块与高亮共用同一套
+  断句判据；`ebookSpeechPlan` 返回 `chunkSentences`：每个切块里的句子 → 原始块偏移
+  （`{ fromBlock, fromOffset, toBlock, toOffset, start, end, tStart, tEnd }`），按**非空白
+  字符坐标**对齐，标题等无句末标点的块再按块边界切开。发音修正的等长替换不影响偏移；
+  总数对不上时整项落空（宁可不亮，不亮错句）。
+- **文字跟随不再比声音快**（2026-12-29 二次修正）：本机引擎改为把`chunkSentences` 的
+  每一句逐句 `speak()` 给 `speechSynthesis`，句子边界就是引擎的 `onend` —— 删掉
+  按字数估时的定时器与 `boundary` 依赖（Chromium 在 macOS 上本地语音不触发 `boundary`，
+  估时偏快时高亮跑到声音前面）。云端仍在 `timeupdate` 用 `currentTime / duration`，
+  但挑句改为按`spokenTimeWeight`（汉字 1、句末标点 4、逗号 2.2、英文数字更快）累加的
+  时间权重 `tStart / tEnd`，标点后的停顿不再被当成 0。状态机只在换块时写听位，
+  同一句不重复上报。
+- **设置里换声音立即生效**：电子书页监听 `SPEECH_PREFS_EVENT`（此前监听的是一个不存在
+  的事件名 `npr-speech-rate-changed`）、`npr-settings-changed` 与窗口聚焦；发现声音变了
+  就把正在播 / 暂停着的那一轮停掉并提示，避免「暂停后点听本节续的还是旧音色」；FAB
+  提示里的引擎（本机 / 云端 / 花费）同步刷新；暂停态 FAB 文案改为「继续」。
+- `renderBlocks` 把当前句并入 `splitByOverlays` 同一次切割（不嵌套 `<mark>`，与划线 /
+  搜索命中可并存），`refinements.css` 用背景图叠出荧光笔痕（深色纸单独提亮）——
+  锚点优先取当前句节点，不调用 `scrollIntoView()`；尊重 `prefers-reduced-motion`。
+- 守卫：`test/ebook-speech.test.mjs` 覆盖句映射 / 块边界切开 / 时间权重 / 本机逐句回调；
+  `test/speech.test.mjs` 覆盖云端 timeupdate；`test/book-hooks-render.test.mjs` 真渲染验证
+  逐句点亮、与划线同层以及全中文模式退化；`test/ebook-marks.test.mjs` 覆盖第三层切割。
+  `data-speaking` 已登记进 `scripts/check-host-contract.mjs` 的 `OWNED_ATTRS`。
 
 ### 新引擎：小米 MiMo-V2.5-TTS（mimo-v2.5-tts）
 
@@ -25,6 +55,23 @@
 - 保存或测通硅基流动 / MiMo 的 Key 后，如果当前朗读声音还是本机语音（含从没选过），
   自动把共享偏好切到该引擎默认音色并提示；已有明确的云端 / NeuTTS 选择不覆盖。
   原先只配 Key 不改「声音」下拉时，电子书「听本节」仍读本机语音，让人以为 MiMo 没接上。
+
+### MiMo：补上英文音色，支持自定义风格指令（2026-12-30）
+
+- 音色列表补全官方的 8 个具名预置音色：中文仍是冰糖 / 茉莉 / 苏打 / 白桦，另加 4 个
+  英文音色 Mia / Chloe / Milo / Dean（标签写明「英文」）。`mimo_default` 仍不列出：
+  它随部署集群变化，默认音色必须确定。音色设计（`voicedesign`）与声音克隆
+  （`voiceclone`）是另外两个模型，暂未接入。
+- 新增「风格指令」（设置 → 朗读 → 小米 MiMo）：存入宿主设置 `mimoStylePrompt`，
+  作为 MiMo 请求的 `role: user` 消息（不会被念出来），留空回落到内置默认旁白指令。
+  上限 600 字（含官方「角色 / 场景 / 指导」三段式），控制字符在写入前剔除。
+  `POST /speech/config` 用 `{ engine: 'mimo', stylePrompt }` 写入，一次只改一项；
+  `GET /speech/config` 回 `mimo.stylePrompt / stylePromptDefault / stylePromptMax`。
+  `mimoStylePrompt` 登记进 `LIVE_WRITTEN_SETTINGS`，避免设置弹窗的旧快照把它冲掉。
+- 自定义指令纳入 MiMo 缓存键（默认指令不追加字段，既有缓存键不变）：改指令后已缓存的
+  段落仍播旧音频，新段落才按新指令合成 —— 设置页的保存提示如实说明这一点。
+- 守卫：`test/speech.test.mjs` 覆盖 8 音色契约、风格指令进 `user` 消息与缓存键、留空回落默认、
+  路由读写 / 去控制字符 / 超长 400 / 非 mimo 400 / 混改 400、`validateSettings` 与白名单。
 
 ### 同时包含（#15）：本地 NeuTTS 与电子书续听连播
 

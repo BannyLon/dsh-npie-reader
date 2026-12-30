@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
-  MIMO_VOICES, MIMO_VOICE_DEFAULT, SILICON_VOICES, SPEECH_API_PREFIX,
+  MIMO_STYLE_PROMPT_MAX, MIMO_VOICES, MIMO_VOICE_DEFAULT, SILICON_VOICES, SPEECH_API_PREFIX,
   SILICON_PRICE_PER_KB, SILICON_VOICE_DEFAULT,
   isHostSpeechEngine, parseSpeechVoice,
 } from '../speech.js';
@@ -38,6 +38,8 @@ export function SpeechSettings({ notify }) {
   /** 小米 MiMo 的草稿与提示单独一份：两家 Key 互不覆盖，报错也各说各的。 */
   const [mimoDraft, setMimoDraft] = useState('');
   const [mimoMessage, setMimoMessage] = useState('');
+  /** MiMo 的自定义风格指令草稿（2026-12-30）。空 = 用宿主给的默认旁白指令。 */
+  const [mimoStyleDraft, setMimoStyleDraft] = useState('');
   /** 发音修正开关存在浏览器本地，不进宿主配置：它只影响送合成的那串文本。 */
   const [pronEnabled, setPronEnabled] = useState(() => isPronunciationEnabled(globalThis.localStorage));
   /** 电子书听完一节自动翻页并连播，默认开。 */
@@ -107,6 +109,9 @@ export function SpeechSettings({ notify }) {
       );
       const body = await response.json();
       setConfig(body?.ok === true ? body : { configured: false });
+      // ★ 风格指令的已存值以宿主为准：草稿框只在首次读到时回填，
+      //   不然用户正在输入时一次 `load()`（例如切窗口回来）就会把输入冲掉。
+      if (body?.ok === true) setMimoStyleDraft((prev) => (prev === '' ? (body?.mimo?.stylePrompt ?? '') : prev));
     } catch (error) {
       setConfig({ configured: false, error: String(error?.message ?? error) });
     }
@@ -180,6 +185,34 @@ export function SpeechSettings({ notify }) {
           : '已保存。声音下拉里会多出一组「小米 MiMo」音色。');
     } catch (error) {
       setMimoMessage(`保存失败：${error?.message ?? String(error)}`);
+    } finally { setBusy(false); }
+  };
+
+  /**
+   * 写入 / 清空 MiMo 的自定义风格指令（`POST /speech/config` 带 `engine: 'mimo', stylePrompt`）。
+   *
+   * ★ 成功后派发 `npr-settings-changed`：与写 Key 同理，让其他入口重读 `/config`。
+   * ★ 空串 = 恢复默认旁白指令（不是「不传」）。
+   */
+  const writeMimoStyle = async (value) => {
+    setBusy(true);
+    setMimoMessage('');
+    try {
+      const response = await fetch(`${SPEECH_API_PREFIX}/config`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ engine: 'mimo', stylePrompt: value }),
+      });
+      const body = await response.json();
+      if (!response.ok || body?.ok !== true) throw new Error(body?.error ?? `保存失败（HTTP ${response.status}）`);
+      setConfig(body);
+      setMimoStyleDraft(body?.mimo?.stylePrompt ?? '');
+      window.dispatchEvent(new Event('npr-settings-changed'));
+      setMimoMessage((body?.mimo?.stylePrompt ?? '') === ''
+        ? '已恢复默认风格指令。'
+        : '已保存风格指令。下次合成（新段落或清空过的段落）起生效；已有缓存的段落仍播旧音频。');
+    } catch (error) {
+      setMimoMessage(`保存风格指令失败：${error?.message ?? String(error)}`);
     } finally { setBusy(false); }
   };
 
@@ -522,7 +555,7 @@ export function SpeechSettings({ notify }) {
         </p>
       </details>
 
-      {/* 小米 MiMo：独立 Key、四个中文预置音色、播放端变速 */}
+      {/* 小米 MiMo：独立 Key、预置音色（4 中文 + 4 英文）、自定义风格指令、播放端变速 */}
       <div className="npr-speech-behavior">
         <div className="npr-speech-engine">
           <span className={`npr-speech-state ${mimoConfigured ? 'is-on' : 'is-off'}`}>
@@ -553,10 +586,37 @@ export function SpeechSettings({ notify }) {
             {busy ? '处理中…' : '测 Key'}
           </button>
         </div>
+        {/* 2026-12-30：自定义风格指令。官方文档里它是 user 消息（不会被念出来），
+            决定的是「怎么念」，不是「念什么」——正文永远进 assistant 消息。 */}
+        <div className="npr-speech-style">
+          <label className="npr-speech-label" htmlFor="mimo-style-prompt">风格指令</label>
+          <textarea
+            id="mimo-style-prompt"
+            aria-label="小米 MiMo 风格指令"
+            rows={3}
+            maxLength={config?.mimo?.stylePromptMax ?? MIMO_STYLE_PROMPT_MAX}
+            placeholder={config?.mimo?.stylePromptDefault ?? '留空 = 默认旁白指令'}
+            value={mimoStyleDraft}
+            disabled={!ready || busy}
+            onChange={(event) => { setMimoStyleDraft(event.target.value); setMimoMessage(''); }} />
+          <div className="npr-speech-stylerow">
+            <button type="button" className="npr-speech-save"
+              disabled={!ready || busy || mimoStyleDraft.trim() === (config?.mimo?.stylePrompt ?? '')}
+              onClick={() => void writeMimoStyle(mimoStyleDraft.trim())}>
+              {busy ? '处理中…' : '保存风格'}
+            </button>
+            <button type="button" className="npr-speech-test"
+              disabled={!ready || busy || (config?.mimo?.stylePrompt ?? '') === ''}
+              onClick={() => void writeMimoStyle('')}>
+              恢复默认
+            </button>
+            <span className="npr-speech-meta">留空 = 默认旁白指令 · 只影响怎么念，不会被读出来</span>
+          </div>
+        </div>
         <p className="npr-speech-meta">
           <span>{mimoConfigured
             ? <><code>{config?.mimo?.masked}</code> · <code>{config?.mimo?.model}</code> · 限时免费</>
-            : <>只存在本机插件目录 · 冰糖 / 茉莉 / 苏打 / 白桦 四个中文音色 · 限时免费</>}</span>
+            : <>只存在本机插件目录 · 4 个中文音色 + 4 个英文音色 · 限时免费</>}</span>
           <a className="npr-linkish" href="https://platform.xiaomimimo.com/" target="_blank" rel="noreferrer">去控制台拿 Key</a>
           {mimoConfigured && (
             <button type="button" className="npr-linkish is-danger" disabled={busy} onClick={() => void writeMimo('')}>清空</button>
@@ -576,6 +636,13 @@ export function SpeechSettings({ notify }) {
           <p>
             官方目前对 MiMo-V2.5-TTS 系列实行限时免费，后续如恢复计费以 MiMo 控制台公告为准。
             默认会附带「平稳旁白、不改字」的风格指令，朗读正文时不会把提示词念出来。
+            上面的风格指令可以自定义（例如「语速稍快，带一点笑意，句尾轻收」），
+            也可以照官方文档写三段式：角色 / 场景 / 指导。留空即用默认旁白指令。
+          </p>
+          <p>
+            预置音色共 8 个具名音色：中文 4 个（冰糖、茉莉、苏打、白桦），英文 4 个
+            （Mia、Chloe、Milo、Dean）。官方的「音色设计」（用一段话生成新音色）与
+            「声音克隆」（上传音频样本复刻音色）是另外两个模型，本插件暂未接入。
           </p>
         </details>
       </div>
