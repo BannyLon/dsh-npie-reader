@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.95.0 — 2026-12-30 — 译文导出离线 HTML / Markdown / EPUB
+
+### 电子书译文成品导出（0.95.0）
+
+电子书页顶部胶囊 → 读法菜单底部新增「导出整本成品」：`HTML` / `Markdown` / `EPUB`
+三个按钮，把当前这本书的**对照版 / 译文版 / 原文版**导出成一个可离线打开、可归档的
+文件。译文存在 `ebook-translations/` 里原本只能留在应用内看，这是第一个「能带走」的
+出口；**零新增运行时依赖**，全用 Node 标准库原生实现。
+
+- **三种格式**：单文件离线 HTML（双栏逐段对照、窄屏自动叠成一列、含目录与打印样式，
+  `@media print` 隐藏导航、可直接「打印 → 存为 PDF」）、Markdown（双语为「原文段 +
+  引用块译文」，或纯译文 / 纯原文）、EPUB3（`mimetype` 存储且第一项、OPF / nav /
+  NCX / 每节一个 XHTML，可被插件自己的 `parseEbook` 回读）。
+- **三种读法**：`bilingual`（逐段对照）/ `translation`（纯译文；未译段落保留原文并标
+  「未译」）/ `original`（纯原文，中文书默认）。英文书在「原文」读法下默认导出双语
+  对照；导出读法跟随当前阅读选择。
+- **安全边界**：导出 HTML 是生成文件 —— 书文 / 译文 / 标题 / 作者全部转义，文件内
+  **没有脚本、没有远程资源**，CSP 收窄为 `default-src 'none'; style-src 'unsafe-inline'`；
+  单文件上限 64 MB（超限回 413 并说明）。成品由宿主现组装字节、客户端用 Blob 下载，
+  **不写插件数据目录**。
+- **路由**：`GET /book/:id/ebook/export?format=html|md|epub&mode=bilingual|translation|original`，
+  入口第一行过 `isTrustedLocalRequest`（与书架其他路由同一条栅栏），只接受 GET；
+  未知书 404、格式/读法非法 400、体积超限 413、解析失败沿用 `ebookErrorStatus`。
+- **共用判据**：`src/bilingual-export.js` 是宿主与单测共用的纯函数（转义 / 块渲染 /
+  统计 / 文件名）；译文按块下标贴回，`pre` 永不翻、本来就是中文的块不标「未译」；
+  导出前逐节校验缓存字数，与阅读器同一道失效判据（换书 / 重分节后不串译文）。
+- 守卫：`test/bilingual-export.test.mjs`（转义 / CSP / 无脚本 / 无远程资源 / 未译标记 /
+  Markdown 转义 / 统计）、`test/epub-write.test.mjs`（CRC32 / mimetype 存储且第一项 /
+  往返回读 / 确定性输出）、`test/ebook-export-routes.test.mjs`（403 栅栏与反向对照 /
+  200 字节响应头 / 404 / 405 / 501 / 错误码映射 / `readAll`）。
+
 ## 0.94.0 — 2026-12-30 — 朗读接入小米 MiMo 与听书逐句跟随
 
 ### 电子书听书：逐句高亮与自动滚动

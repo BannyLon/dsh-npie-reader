@@ -67,7 +67,7 @@
 | | 主视图 | 读什么 / 写什么 |
 | :---: | --- | --- |
 | 📥 | **订阅** | RSS / Atom / RDF 源：newsletter、播客、YouTube 频道、独立博客 |
-| 📥 | **书** | 电子书：PDF 按原版式读，EPUB / MOBI / AZW3 / AZW / TXT 重排读 |
+| 📥 | **书** | 电子书：PDF 按原版式读，EPUB / MOBI / AZW3 / AZW / TXT 重排读；译文可导出离线 HTML / Markdown / EPUB |
 | 📥 | **论文** | 按 arXiv 编号 / alphaXiv 链接 / DOI / 标题导入，先看速读卡再决定读不读 |
 | ✍️ | **记录** | 里面分三块：**灵感速记**、**私密日记**、**读后感** |
 
@@ -297,6 +297,11 @@ error: profile "desktop" is managed exclusively by the Electron application
 
 **网盘目前只有百度**（需要先注册一个开放平台应用，属可选步骤）。按 1 MiB 对齐块取数，
 只取 pdf.js 真正要的那几段，不是整本下载；取到的块落盘缓存（上限 1 GiB）。
+
+**译文可以带走**（0.95.0）：读法菜单底部「导出整本成品」把当前这本书导出成离线 HTML
+（逐段双栏对照、单文件、无脚本无远程资源、含打印样式，可直接存 PDF）、Markdown 或
+EPUB3；未译段落保留原文并标「未译」，不伪造也不留空。导出由宿主现组装、下载到你选的
+位置，不写插件数据目录，也没有新增任何运行时依赖。
 
 </details>
 

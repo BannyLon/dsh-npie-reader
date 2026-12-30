@@ -88,6 +88,10 @@ import { createEbookTranslationStore } from './ebook/translation-store.js';
 import { createPrefetchRunner } from './ebook/prefetch.js';
 import { createPrefetchStatsStore } from './ebook/prefetch-stats.js';
 import { isEbookExtension, parseEbook } from './ebook/index.js';
+import { buildEpub } from './ebook/epub-write.js';
+import {
+  EXPORT_MODES, MAX_EXPORT_BYTES, buildExportHtml, buildExportMarkdown, exportFilename, summarizeTranslations,
+} from '../bilingual-export.js';
 import { pageTextOfBlocks, relocateAnnotations } from '../annotation-relocate.js';
 import { createAnnotationStore } from './annotation-store.js';
 import { createPageTranslationStore } from './page-translation-store.js';
@@ -661,6 +665,8 @@ export class RssService {
         pageTranslationStore: this.pageTranslationStore,
         ebookTranslationOf: (book, n) => this.ebookTranslationOf(book, n),
         ebookTranslationIndex: book => this.ebookTranslationIndex(book),
+        // 离线成品导出（0.95.0）：宿主组装字节，客户端用 Blob 落成文件；不写盘。
+        exportEbook: (book, options) => this.exportEbook(book, options),
         // 整本预翻（0.59.0）三条：开 / 停 / 查进度。
         startEbookPrefetch: book => this.startEbookPrefetch(book),
         stopEbookPrefetch: bookId => this.stopEbookPrefetch(bookId),
@@ -1661,6 +1667,69 @@ export class RssService {
     if (!book || typeof book !== 'object') throw new Error('没有这本书');
     const sections = await this.ebookTranslation.listSections(book.id);
     return { sections, count: sections.length };
+  }
+
+  /**
+   * 导出电子书译文成品（0.95.0）：`html` / `md` / `epub`，读法 `bilingual` / `translation` / `original`。
+   *
+   * ★ 为什么在宿主组装、不落盘：成品是**一次性下载**（用户点一下拿走），
+   *   落盘要多一套目录、配额与清理规则；客户端拿到字节用 Blob 存成文件，
+   *   数据只在 `~/.dsh/storages/dsh-npie-reader/` 这条边界仍然成立（导出不写盘）。
+   * ★ 缓存校验与阅读器**同一判据**（节字数不一致就作废），不另写一套 ——
+   *   否则导出可能把上一本书的译文贴进这一本，而页面一片正常。
+   * ★ 译文缺失的段落在成品里标「未译」并保留原文，不伪造、不留空。
+   */
+  async exportEbook(book, { format = 'html', mode = 'bilingual', now } = {}) {
+    if (!book || typeof book !== 'object') throw new Error('没有这本书');
+    const fmt = String(format ?? 'html').trim().toLowerCase();
+    if (fmt !== 'html' && fmt !== 'md' && fmt !== 'epub') {
+      const error = new Error(`不支持的导出格式：${fmt || '(空)'}（只能是 html / md / epub）`);
+      error.code = 'EBOOK_EXPORT_FORMAT';
+      throw error;
+    }
+    const readMode = String(mode ?? 'bilingual').trim().toLowerCase();
+    if (!EXPORT_MODES.includes(readMode)) {
+      const error = new Error(`不支持的导出读法：${readMode || '(空)'}（只能是 bilingual / translation / original）`);
+      error.code = 'EBOOK_EXPORT_MODE';
+      throw error;
+    }
+    const ebook = await this.ebookOf(book);
+    const all = await this.ebookTranslation.readAll(book.id).catch(() => new Map());
+    const translations = new Map();
+    (ebook.sections ?? []).forEach((section, index) => {
+      const record = all.get(index + 1);
+      if (!record) return;
+      // 与 `readSection` 同一道失效判据：节字数对不上就作废。
+      if (Number.isFinite(section.chars) && Number(record.chars) !== Number(section.chars)) return;
+      translations.set(index + 1, record.entries);
+    });
+    const generatedAt = typeof now === 'string' && now !== '' ? now : new Date().toISOString();
+    let body;
+    let contentType;
+    if (fmt === 'html') {
+      body = Buffer.from(buildExportHtml({ ebook, translations, mode: readMode, generatedAt }), 'utf8');
+      contentType = 'text/html; charset=utf-8';
+    } else if (fmt === 'md') {
+      body = Buffer.from(buildExportMarkdown({ ebook, translations, mode: readMode }), 'utf8');
+      contentType = 'text/markdown; charset=utf-8';
+    } else {
+      body = buildEpub({ ebook, translations, mode: readMode, bookId: book.id, generatedAt });
+      contentType = 'application/epub+zip';
+    }
+    if (body.length > MAX_EXPORT_BYTES) {
+      const error = new Error(`导出的文件超过上限（${MAX_EXPORT_BYTES} 字节），请只导出译文或分段导出`);
+      error.code = 'EBOOK_EXPORT_TOO_LARGE';
+      throw error;
+    }
+    return {
+      filename: exportFilename(ebook, readMode, fmt),
+      contentType,
+      body,
+      bytes: body.length,
+      format: fmt,
+      mode: readMode,
+      stats: summarizeTranslations(ebook, translations),
+    };
   }
 
   /**

@@ -316,6 +316,8 @@ export function makeLibraryRoutes(handlers) {
     pageTranslationStore,
     ebookTranslationOf,
     ebookTranslationIndex,
+    /** 离线成品导出（0.95.0）：`exportEbook(book, { format, mode })`。缺了退化成 501。 */
+    exportEbook,
     startEbookPrefetch,
     stopEbookPrefetch,
     ebookPrefetchStatus,
@@ -378,6 +380,13 @@ export function makeLibraryRoutes(handlers) {
     && typeof startEbookPrefetch === 'function'
     && typeof stopEbookPrefetch === 'function'
     && typeof ebookPrefetchStatus === 'function';
+  /**
+   * 导出成品（0.95.0）的依赖。
+   *
+   * ★ 单独一道闸：导出**不调模型**，只要解析结果与译文缓存；夹具只喂了
+   *   `ebookOf` 时导不了成品，但读书与搜书照常 —— 不该连带把 `/book/...` 打挂。
+   */
+  const ebookExportReady = ebookReady && typeof exportEbook === 'function';
   const digestGenerateReady = digestReady
     && typeof startDigests === 'function' && typeof stopDigests === 'function';
   /**
@@ -1386,6 +1395,56 @@ export function makeLibraryRoutes(handlers) {
         } catch (error) {
           return sendJson(res, ebookErrorStatus(error), {
             ok: false, error: error?.message ?? String(error), code: error?.code ?? '',
+          });
+        }
+      }
+
+      // ---- 导出译文成品（0.95.0）------------------------------------------
+      //
+      //   GET /book/:id/ebook/export?format=html|md|epub&mode=bilingual|translation|original
+      //
+      // ★ 用 GET 而不是 POST：它**不写盘**、不调模型、可重入 —— 与「取一节正文」
+      //   同一类请求。成品字节直接回给客户端，由 Blob 下载落成文件。
+      // ★ 错误按原因分状态码：格式 / 读法非法是 400（调用方写错参数），
+      //   体积超限是 413（请求本身没问题，但产出装不下），超时与解析失败沿用
+      //   `ebookErrorStatus`（415 = 格式不支持、400 = 文件坏了）。
+      // ★ 响应头带 `x-ebook-export-filename`（URL 编码）：Content-Disposition 的
+      //   `filename*` 是标准，但有的客户端 / 代理不吃，额外给客户端一份可读名字。
+      const ebookExportMatch = /^\/book\/([A-Za-z0-9_-]{1,64})\/ebook\/export$/.exec(rest);
+      if (ebookExportMatch !== null) {
+        if (!ebookExportReady) {
+          return sendJson(res, 501, { ok: false, error: '导出成品没有接上（缺少 exportEbook）' });
+        }
+        if (method !== 'GET') return sendJson(res, 405, { ok: false, error: 'method not allowed' });
+        const book = await bookById(ebookExportMatch[1]);
+        if (book === undefined) return sendJson(res, 404, { ok: false, error: '没有这本书' });
+        const query = queryOf(req);
+        const format = String(query.get('format') ?? 'html').trim().toLowerCase();
+        const mode = String(query.get('mode') ?? 'bilingual').trim().toLowerCase();
+        try {
+          const result = await exportEbook(book, { format, mode });
+          const asciiName = result.filename.replace(/[^\x20-\x7e]/g, '_').replace(/"/g, '');
+          res.writeHead(200, {
+            'content-type': result.contentType,
+            'content-length': String(result.body.length),
+            'cache-control': 'no-store',
+            'referrer-policy': 'no-referrer',
+            'content-disposition': `attachment; filename="${asciiName}"; filename*=UTF-8''${encodeURIComponent(result.filename)}`,
+            'x-ebook-export-filename': encodeURIComponent(result.filename),
+          });
+          res.end(result.body);
+          return undefined;
+        } catch (error) {
+          const code = String(error?.code ?? '');
+          const status = code === 'EBOOK_EXPORT_FORMAT' || code === 'EBOOK_EXPORT_MODE'
+            ? 400
+            : code === 'EBOOK_EXPORT_TOO_LARGE'
+              ? 413
+              : (code.startsWith('EBOOK_') || code.startsWith('ZIP_') || code.startsWith('EPUB_') || code === 'LOCAL_MISSING')
+                ? ebookErrorStatus(error)
+                : 500;
+          return sendJson(res, status, {
+            ok: false, error: error?.message ?? String(error), code,
           });
         }
       }

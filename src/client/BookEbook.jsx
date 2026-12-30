@@ -44,11 +44,13 @@ import {
   anchorOfSelection, blockSpans, marksForBlock, splitByOverlays,
 } from './ebook-marks.js';
 import { withoutMismatch } from '../annotation-relocate.js';
+import { exportFilename } from '../bilingual-export.js';
 import { useEbookExport } from './ebook-export.js';
+import { downloadBytes } from './ebook-export.js';
 import { outlineEntries, runningHead } from './ebook-outline.js';
 import { Icon } from './icons.jsx';
 import {
-  fetchAnnotations, fetchEbookFind, fetchEbookIndex, fetchEbookSection,
+  fetchAnnotations, fetchEbookExport, fetchEbookFind, fetchEbookIndex, fetchEbookSection,
   fetchEbookTranslation, fetchEbookTranslationIndex, postAnnotation, postDigestEbook,
   postEbookTranslation, saveBookState,
 } from './library-api.js';
@@ -316,6 +318,8 @@ export function BookEbook({
   const [zhAttempt, setZhAttempt] = useState(0);
   /** 这本书已译过几节（工具栏与提示行的副信息）。`null` = 还没问过。 */
   const [zhDone, setZhDone] = useState(null);
+  /** 整本成品导出（0.95.0）：正在导出哪种格式（`''` = 空闲）。 */
+  const [bookExport, setBookExport] = useState('');
   /*
    * ★ 这里**故意没有** `job` / `jobBusy` / `jobError` 三个 state（0.60.0 搬走了）。
    *   整本翻译的状态活在 `translate-hub.js` 里：它跨书、跨页面，是模块级单例。
@@ -1320,6 +1324,29 @@ export function BookEbook({
     bookId: book.id, page, text: sectionText, title: book.title, notify,
   });
 
+  /**
+   * 整本译文成品导出（0.95.0）：用户点一下，宿主现组装字节，这里落成文件。
+   *
+   * ★ 读法跟随当前选择：中文书按原文导出；英文书在「对照 / 译文」下导出对应形态，
+   *   在「原文」下默认导出**双语对照**（用户点导出通常是想把译文带走）。
+   * ★ 未译段落不会消失：成品里保留原文并标「未译」，与阅读器同一口径。
+   */
+  const exportBook = async (format) => {
+    if (bookExport !== '') return;
+    const mode = chineseBook ? 'original' : (readMode === 'original' ? 'bilingual' : readMode);
+    setBookExport(format);
+    try {
+      const result = await fetchEbookExport(book.id, { format, mode });
+      const name = result.filename || exportFilename({ title: index?.title ?? book.title }, mode, format);
+      downloadBytes(name, result.bytes, { mime: result.contentType || 'application/octet-stream' });
+      notify?.(`已导出整本成品：${name}`);
+    } catch (error) {
+      notify?.(`导出失败：${error?.message ?? error}`, true);
+    } finally {
+      setBookExport('');
+    }
+  };
+
   const expandedChapter = digest.expandedN === 0
     ? null
     : (digest.outline.find(chapter => chapter.n === digest.expandedN) ?? null);
@@ -1442,6 +1469,28 @@ export function BookEbook({
                       </span>
                     </button>
                   ))}
+                </div>
+                <div className="npr-book-export">
+                  <p className="npr-book-palette-label">导出整本成品（离线打开，不写插件目录）</p>
+                  <div className="npr-book-export-actions" role="group" aria-label="导出格式">
+                    {['html', 'md', 'epub'].map((format) => (
+                      <button key={format} type="button" className="npr-book-export-btn"
+                        disabled={bookExport !== ''}
+                        onClick={() => { void exportBook(format); }}>
+                        {bookExport === format
+                          ? '导出中…'
+                          : format === 'html' ? 'HTML' : format === 'md' ? 'Markdown' : 'EPUB'}
+                      </button>
+                    ))}
+                  </div>
+                  <p className="npr-book-export-note">
+                    {chineseBook
+                      ? '中文书按原文导出。'
+                      : readMode === 'original'
+                        ? '原文读法下默认导出双语对照。'
+                        : `按当前读法「${EBOOK_READ_MODES[readMode].label}」导出。`}
+                    {Array.isArray(zhDone) && zhDone.length > 0 ? ` 已译 ${zhDone.length} 节。` : ' 未译段落保留原文并标「未译」。'}
+                  </p>
                 </div>
                 <p className="npr-book-palette-foot">
                   译文按节缓存，翻回读过的节是秒开。要一次译完整本，用左栏顶部的「澄境阅读助手」。

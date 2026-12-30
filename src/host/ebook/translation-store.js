@@ -134,6 +134,34 @@ export function createEbookTranslationStore({ rootDir, log = () => {} } = {}) {
   }
 
   /**
+   * 整本已译缓存一次读回（导出成品用）。
+   *
+   * ★ 不再每节调一次 `readSection`：导出要遍历全书，400 节就是 400 次
+   *   `readFile + JSON.parse`；这里只读一次盘、在内存里摊成 `Map<节号, …>`。
+   * ★ 返回的是**原始记录**（含 `chars`），字数与当前解析结果是否对得上由
+   *   调用方判 —— 这一层不负责知道「这本书现在有哪几节」。
+   */
+  async function readAll(bookId) {
+    const payload = await load(bookId);
+    const out = new Map();
+    if (payload === null) return out;
+    for (const [key, section] of Object.entries(payload.sections ?? {})) {
+      const n = Number(key);
+      if (!Number.isInteger(n) || n < 1) continue;
+      const entries = mapOfEntries(section?.entries);
+      if (entries.size === 0) continue;
+      out.set(n, {
+        entries,
+        chars: Number(section?.chars) || 0,
+        coverage: section?.coverage ?? { total: entries.size, done: entries.size, ratio: 1 },
+        model: String(section?.model ?? ''),
+        at: String(section?.at ?? ''),
+      });
+    }
+    return out;
+  }
+
+  /**
    * 这本书已译的节号（升序）。
    *
    * 界面用它回答「这本书对照到哪了」；也用来判断「点开对照时要不要真的发请求」。
@@ -152,5 +180,5 @@ export function createEbookTranslationStore({ rootDir, log = () => {} } = {}) {
     await rm(pathOf(bookId), { force: true }).catch(() => {});
   }
 
-  return { readSection, writeSection, listSections, remove, pathOf };
+  return { readSection, readAll, writeSection, listSections, remove, pathOf };
 }

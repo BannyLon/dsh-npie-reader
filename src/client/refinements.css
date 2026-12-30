@@ -1519,6 +1519,17 @@
 .npr-book-mode-item[aria-checked="true"] .npr-book-mode-name { font-weight: 600; }
 .npr-book-mode-desc { color: color-mix(in srgb, var(--npr-fg) 58%, transparent); font-size: 10.5px; line-height: 1.55; }
 
+/* ---- 整本成品导出（0.95.0）：读法菜单底部那一块 ----
+   ★ 放在读法菜单里而不是顶部胶囊：胶囊的项数受真机几何门禁钉住（8 项），
+     而导出与「怎么读这本书」同属一本书级的动作，复用同一张面板不新增宽度。
+   ★ 三个按钮一行三列：窄面板（228px）下也要放得下，按钮字最短化（HTML / Markdown / EPUB）。 */
+.npr-book-export { display: grid; gap: 6px; margin-top: 6px; padding-top: 8px; border-top: 1px solid color-mix(in srgb, var(--npr-fg) 12%, transparent); }
+.npr-book-export-actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.npr-book-export-btn { min-height: 30px; padding: 4px 6px; border: 1px solid color-mix(in srgb, var(--npr-fg) 16%, transparent); border-radius: 8px; background: transparent; color: var(--npr-fg); font: inherit; font-size: 11px; line-height: 1.3; cursor: pointer; transition: background .13s ease; }
+.npr-book-export-btn:hover:not(:disabled) { background: var(--npr-hover); }
+.npr-book-export-btn:disabled { opacity: .5; cursor: default; }
+.npr-book-export-note { margin: 0; color: color-mix(in srgb, var(--npr-fg) 58%, transparent); font-size: 10.5px; line-height: 1.55; }
+
 /* 划词气泡：全中文模式下「划线 / 笔记」不可用（偏移锚在原文上），老老实实灰掉。
    一颗看着能点、点了没动静的按钮，比灰按钮更像「坏了」。 */
 .npr-book-quotebar button:disabled { opacity: .4; cursor: not-allowed; }
