@@ -123,7 +123,7 @@ const HEAVY = [
   // 它守的是「当前段沉到列表下面、高亮看得见但位置看不见」这一整类回归。
   { name: 'transcript-follow', script: 'scripts/check-transcript-follow.mjs', timeout: 5 * 60_000, why: '字幕跟随：当前段必须贴顶（含末尾留白）+ 列表高度按窗口自适应（三条反向对照）' },
   { name: 'book-skill-mutants', script: 'scripts/verify-book-skill-mutants.mjs', timeout: 10 * 60_000, why: '技能包变异验证（会临时改源码）' },
-  // 云端朗读的 12 条反向对照。归「重型」是因为它**会临时改写源码**再跑测试，
+  // 云端朗读的 20 条反向对照（12 条旧 + 8 条 MiMo）。归「重型」是因为它**会临时改写源码**再跑测试，
   // 与上面那条同一个理由：不能塞进默认门禁（跑一次要十来秒，而且中途被打断会留变异体
   // —— 所以它自己也带日志 + 信号还原，`build.mjs` 认那份日志）。
   { name: 'speech-mutants', script: 'scripts/verify-speech-mutants.mjs', timeout: 10 * 60_000, why: '云端朗读变异验证（会临时改源码）' },

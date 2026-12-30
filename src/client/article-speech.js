@@ -1,5 +1,8 @@
 import { applyPronunciation } from '../speech-pronunciation.js';
-import { NEUTTS_VOICES, SILICON_VOICES, parseSpeechVoice, speechVoiceValue } from '../speech.js';
+import {
+  MIMO_VOICES, MIMO_VOICE_DEFAULT, NEUTTS_VOICES, SILICON_VOICES, SILICON_VOICE_DEFAULT,
+  parseSpeechVoice, speechVoiceValue,
+} from '../speech.js';
 
 /**
  * 朗读（Read aloud）的两条纯逻辑。
@@ -181,6 +184,32 @@ function periodEndsSentence(text, at) {
 }
 
 /**
+ * 刚配好 / 测通某家云端 Key 时，如果当前朗读声音还是**本机语音**（含从未选过），
+ * 顺手把共享偏好切到这家引擎的默认音色。
+ *
+ * ★ 为什么需要它：配 Key 与选声音是两处 UI（Key 在设置页「云端语音」组，声音下拉在
+ *   「朗读偏好」组）。用户把 Key 存好、测通以后去电子书点「听本节」，仍然听到本机
+ *   语音 —— 因为 `npr.speechVoice` 从没被写过。这不是合成坏了，而是「以为配 Key 就
+ *   自动用云端」的预期落空。
+ * ★ 只在当前引擎是 `system` 时才切：用户已明确选过硅基流动 / MiMo / NeuTTS 的某个
+ *   音色时，配另一家的 Key 不该把他的选择冲掉。
+ *
+ * @returns {{ changed: boolean, voice: string }} 切成功时 `voice` 是写入的完整偏好值。
+ */
+export function adoptCloudVoiceIfLocal(storage, engine, env = globalThis) {
+  const current = parseSpeechVoice(storage?.getItem?.(SPEECH_VOICE_KEY) ?? '');
+  if (current.engine !== 'system') return { changed: false, voice: '' };
+  const voice = engine === 'mimo'
+    ? speechVoiceValue('mimo', MIMO_VOICE_DEFAULT)
+    : engine === 'siliconflow'
+      ? speechVoiceValue('siliconflow', SILICON_VOICE_DEFAULT)
+      : '';
+  if (voice === '') return { changed: false, voice: '' };
+  if (!writeSpeechPrefs(storage, { voice }, env)) return { changed: false, voice: '' };
+  return { changed: true, voice };
+}
+
+/**
  * 从 `at` 开始的一个句子边界有多长（0 = 这里不是边界）。
  *
  * ★ 必须返回「长度」而不是布尔：`……`、`?!`、`...` 都是**多个字符构成一个边界**。
@@ -203,17 +232,19 @@ function boundaryLength(text, at) {
 }
 
 /**
- * 朗读切块。
+ * 按句末标点把一段文本切成句子（`speechChunks` 与听书逐句高亮共用同一套边界规则）。
  *
- * ★ 为什么按句子边界切而不是定长切：定长切会把一句话拦腰截断，念出来是两个
- *   半句，中间没有任何停顿。按句末标点切，块与块之间天然有停顿。
- * ★ 超长单句（没有标点的长段落）还是要硬切 —— 但优先切在空白处，见 `pushHard`。
+ * ★ 为什么单独导出：电子书听书要把「正在念的那一句」映射回正文，必须与切块用
+ *   完全相同的断句判据。各写一遍的下场是**切块切在 `。`、高亮切在英文句点**，
+ *   听起来正常、亮着的却是下一句。非中文句末后的空白留在下一句开头（原样保留，
+ *   切块时拼回去仍是原文）；中文句末后的空白直接丢掉（念出来本来就不断句）。
+ *
+ * @param {string} text
+ * @returns {string[]}
  */
-export function speechChunks(text, maxLength = 600) {
-  const limit = Number.isFinite(maxLength) && maxLength > 0 ? maxLength : 600;
+export function splitSentences(text) {
   const clean = String(text ?? '').replace(/\s+/g, ' ').trim();
   if (clean === '') return [];
-
   const sentences = [];
   let start = 0;
   for (let at = 0; at < clean.length; at += 1) {
@@ -231,6 +262,20 @@ export function speechChunks(text, maxLength = 600) {
     at = stop - 1;
   }
   if (start < clean.length) sentences.push(clean.slice(start));
+  return sentences;
+}
+
+/**
+ * 朗读切块。
+ *
+ * ★ 为什么按句子边界切而不是定长切：定长切会把一句话拦腰截断，念出来是两个
+ *   半句，中间没有任何停顿。按句末标点切，块与块之间天然有停顿。
+ * ★ 超长单句（没有标点的长段落）还是要硬切 —— 但优先切在空白处，见 `pushHard`。
+ */
+export function speechChunks(text, maxLength = 600) {
+  const limit = Number.isFinite(maxLength) && maxLength > 0 ? maxLength : 600;
+  const sentences = splitSentences(text);
+  if (sentences.length === 0) return [];
 
   const chunks = [];
   let current = '';
@@ -343,7 +388,14 @@ export function speechVoiceGroups({ voices = [], cloud = null } = {}) {
       value: speechVoiceValue('neutts', item.id),
       label: `${item.label} · 本地 NeuTTS`,
     }));
-  return { local, remote, neutts };
+  // ★ 小米 MiMo：与硅基流动分开成组，只有 MiMo 自己的 Key 配了才列出
+  //   （不能拿硅基流动的 `configured` 当放行条件，否则没填 MiMo Key 也能选、选完报错）。
+  const mimo = (cloud?.mimo?.configured === true ? (cloud.mimo.voices ?? MIMO_VOICES) : [])
+    .map((item) => ({
+      value: speechVoiceValue('mimo', item.id),
+      label: `${item.label} · MiMo`,
+    }));
+  return { local, remote, neutts, mimo };
 }
 
 /**
@@ -361,6 +413,9 @@ export function activeSpeechVoiceValue({ value = '', voices = [], cloud = null }
   }
   if (parsed.engine === 'neutts') {
     return cloud?.neutts?.ready === true ? speechVoiceValue('neutts', parsed.voice) : '';
+  }
+  if (parsed.engine === 'mimo') {
+    return cloud?.mimo?.configured === true ? speechVoiceValue('mimo', parsed.voice) : '';
   }
   const picked = pickVoice(voices, parsed.voice)?.name ?? '';
   return picked === '' ? '' : speechVoiceValue('system', picked);

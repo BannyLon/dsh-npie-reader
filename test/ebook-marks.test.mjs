@@ -227,3 +227,32 @@ describe('splitByOverlays：划线 + 搜索命中合并成一次切割', () => {
     assert.equal(text.slice(merged[0].from, merged[merged.length - 1].to), needle);
   });
 });
+
+describe('splitByOverlays：听书逐句高亮作为第三层（2026-12-29）', () => {
+  const text = 'abcdefgh';
+
+  it('★ 句子高亮落在划过线的文字里：同一次切割、一个 <mark>，字一个不少', () => {
+    const marks = [{ id: 'a', tone: 'yellow', start: 0, end: 8 }];
+    const parts = splitByOverlays(text, marks, [], { start: 2, end: 5 });
+    assert.equal(parts.map(p => text.slice(p.from, p.to)).join(''), text);
+    assert.deepEqual(parts.map(p => p.speak), [false, true, false]);
+    assert.deepEqual(parts.filter(p => p.speak).map(p => text.slice(p.from, p.to)), ['cde']);
+    assert.ok(parts.every(p => p.tone === 'yellow'), '划线的底色不该因为多了说话高亮就丢');
+  });
+
+  it('只有句子高亮时也切成三片；相邻同状态碎片会合并', () => {
+    const parts = splitByOverlays(text, [], [], { start: 3, end: 6 });
+    assert.deepEqual(parts.map(p => [text.slice(p.from, p.to), p.speak]), [
+      ['abc', false], ['def', true], ['gh', false],
+    ]);
+  });
+
+  it('不传第三层（或传 null）时输出保持老形状，不带 speak 字段', () => {
+    const parts = splitByOverlays(text, [], []);
+    assert.deepEqual(parts, [{ from: 0, to: 8, tone: null, id: '', find: false, current: false }]);
+    assert.ok(!('speak' in parts[0]));
+    // 越界 span 视同没有：不制造空碎片
+    assert.deepEqual(splitByOverlays(text, [], [], { start: 5, end: 5 }),
+      [{ from: 0, to: 8, tone: null, id: '', find: false, current: false }]);
+  });
+});

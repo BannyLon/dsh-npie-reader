@@ -26,7 +26,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  pickVoice, speechChunksForReading, SPEECH_RATES,
+  pickVoice, splitSentences, speechChunksForReading, SPEECH_RATES,
   SPEECH_VOICE_KEY, SPEECH_RATE_KEY, SPEECH_PREFS_EVENT,
   writeSpeechPrefs,
 } from './article-speech.js';
@@ -207,47 +207,230 @@ export function writeListenProgress(storage, bookId, progress) {
 }
 
 /**
+ * 听书跟随（2026-12-29）：把朗读切块里的**每一句**映射回正文原始偏移，并算出滚动目标。
+ *
+ * ★ 为什么需要一张坐标换算：`speechChunksForReading` 吃的是 `blocksToText` 拼好的
+ *   纯文本（块之间是换行、切块前把空白压成单空格、再可能做等长发音替换），而界面上
+ *   的每一段是 `section.blocks` 里的一个块 —— 两边只剩「压缩后全文的字符偏移」这
+ *   一条共同坐标轴。没有它就只能拿块下标当块号猜，读的是第 5 段、亮的是第 2 段。
+ * ★ 坐标为什么数「非空白字符」而不是原始长度：`speechChunks` 在中文句末标点后会
+ *   把空白直接丢掉（`。` 后面那个换行 / 空格不进下一句），所以 `chunks.join('')`
+ *   并不总是等于拼好的全文，原始偏移会逐块累计漂移。空白不影响「这个字属于哪一段」，
+ *   只数非空白字符既与切块规则无关，也能把漂移彻底消掉。
+ * ★ 为什么到**句**而不是停在块：朗读切块 600 字（云端 300 字），一个切块常跨过
+ *   好几段；整块点亮会糊成一大片，用户根本看不出念到哪。块是排版单位，句才是
+ *   朗读单位。现在只给当前这一句挂 `<mark>`，其余正文保持不动。
+ * ★ 句子边界复用 `splitSentences`（与切块同一套判据）：不然高亮会在另一种断句
+ *   规则上切，声音念到 `。` 而高亮停在上一句的 `!` 上。
+ * ★ 渲染层只切当前块的那一句，不重建整棵子树 —— 文章页不做的理由（`article-speech.js`
+ *   头注释）是正文由 `dangerouslySetInnerHTML` 注入；电子书正文是 React 按块渲染的，
+ *   给一句加 `<mark>` 与已有的划线 / 搜索高亮走同一条 `splitByOverlays`。
+ */
+
+/** 一段文字里有几个「会念到的字符」（空白不参与坐标；发音修正等长替换不改变它）。 */
+const spokenWeight = (value) => String(value ?? '').replace(/\s+/g, '').length;
+/** 中文 / 全角标点按一个「字」计时，英文数字按更快的语速估算。 */
+const CJK_CHAR = /[\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef]/;
+
+/**
+ * 念一个字符大约花多少「时间单位」（汉字 1 为基准）。
+ *
+ * ★ 云端引擎按**音频时间**报进度，要把「播了几成」换算回「念到哪一句」，
+ *   基准必须接近真实发声时长：汉字 1；英文数字更快；句末标点后有停顿
+ *   （约 3 个字），逗号类约 1.2 个字。全按「一个字符 = 1」算，标点停顿会
+ *   凭空消失 ⇒ 进度比声音**快**（2026-12-29 用户反馈：追随文字部分太快）。
+ */
+export function spokenTimeWeight(ch) {
+  if (/\s/.test(ch)) return 0;
+  if (/[。！？.!?…]/.test(ch)) return 4;
+  if (/[，、；：,;:]/.test(ch)) return 2.2;
+  if (/[0-9]/.test(ch)) return 0.55;
+  if (/[A-Za-z]/.test(ch)) return 0.45;
+  if (/[“”‘’「」『』（）()《》〈〉【】\[\]—–\-"'"]/.test(ch)) return 0.3;
+  if (CJK_CHAR.test(ch)) return 1;
+  return 0.8;
+}
+
+/**
+ * 每个非空块在「非空白字符坐标」里的范围，并保留「第 i 个非空白字符 → 原始块内下标」。
+ *
+ * 空块与 `blocksToText` 一样被跳过、不占偏移；`index` 是**原始块下标**（跳过的空块
+ * 不会让后面的下标前移，渲染层的 `data-block` 用的也是它）。
+ */
+function spokenEntries(blocks) {
+  const entries = [];
+  let at = 0;
+  (Array.isArray(blocks) ? blocks : []).forEach((block, index) => {
+    const raw = String(block?.x ?? '');
+    const rawAt = [];
+    for (let i = 0; i < raw.length; i += 1) {
+      if (!/\s/.test(raw[i])) rawAt.push(i);
+    }
+    if (rawAt.length === 0) return;
+    entries.push({ index, start: at, end: at + rawAt.length, rawAt });
+    at += rawAt.length;
+  });
+  return entries;
+}
+
+/** 非空白坐标 `pos` 落在哪个块、对应块内原始下标。 */
+function posInEntries(entries, pos) {
+  for (const entry of entries) {
+    if (pos >= entry.start && pos < entry.end) {
+      return { block: entry.index, offset: entry.rawAt[pos - entry.start] };
+    }
+  }
+  return null;
+}
+
+/**
+ * 每个朗读切块里的句子 → 正文原始区间。
+ *
+ * 返回与 `chunks` 等长的数组；每个切块是一组句子：
+ * `{ fromBlock, fromOffset, toBlock, toOffset, start, end, tStart, tEnd }`
+ * - `fromBlock / toBlock` 是原始块下标；`fromOffset / toOffset` 是块内**原始文本**
+ *   下标（左闭右开），渲染层直接拿去切 `<mark>`，不必再换算。
+ * - `start / end` 是这一句在**本切块非空白坐标**里的起止（本机引擎按它切出这一句
+ *   交给 `speechSynthesis`）。
+ * - `tStart / tEnd` 是这一句在**本切块发声时间权重**里的起止（`spokenTimeWeight`：
+ *   汉字 1、标点带停顿、英文更快）：云端按音频时间报进度，挑句要看它，不能按
+ *   字符数 —— 不然标点停顿会让高亮比声音快半步。
+ * - 切块内没有可映射句子（空块 / 坐标对不上）时为 `[]` ⇒ 不亮，宁可不亮也不亮错句。
+ *
+ * ★ 对不上就整项落空：所有切块的非空白字符总数必须等于正文诸块的非空白字符总数。
+ *   发音修正的词条都是等长替换，当前恒相等；哪天有人加了会增删字符的词条，坐标
+ *   会整体错位 —— 这里直接判「对不上」而不是把高亮标到别的句子上。
+ *
+ * @returns {Array<Array<{fromBlock:number,fromOffset:number,toBlock:number,toOffset:number,start:number,end:number}>>}
+ */
+export function chunkSentencesFor(blocks, chunks) {
+  const list = Array.isArray(chunks) ? chunks : [];
+  if (list.length === 0) return [];
+  const entries = spokenEntries(blocks);
+  const total = entries.length > 0 ? entries[entries.length - 1].end : 0;
+  const weights = list.map(spokenWeight);
+  const joined = weights.reduce((sum, weight) => sum + weight, 0);
+  if (entries.length === 0 || joined !== total) return list.map(() => []);
+  const out = [];
+  let chunkStart = 0;
+  for (const chunk of list) {
+    // 块内每个非空白字符的时间权重前缀和：把「音频时间」和「字符坐标」接起来。
+    const timePrefix = [0];
+    for (const ch of chunk) {
+      if (/\s/.test(ch)) continue;
+      timePrefix.push(timePrefix[timePrefix.length - 1] + spokenTimeWeight(ch));
+    }
+    const rows = [];
+    let at = chunkStart;
+    for (const sentence of splitSentences(chunk)) {
+      const weight = spokenWeight(sentence);
+      if (weight === 0) continue;
+      const from = at;
+      const to = at + weight;
+      // ★ 按**块边界**再切一刀：标题常常没有句末标点，按纯标点断句会把「标题 +
+      //   下一段第一句」并成一句，高亮横跨标题和正文两段、看着像标错。段落是
+      //   版面的天然停顿，切开后每段各亮各的；声音本来就连续，不影响朗读切块。
+      for (const entry of entries) {
+        if (entry.end <= from) continue;
+        if (entry.start >= to) break;
+        const a = Math.max(from, entry.start);
+        const b = Math.min(to, entry.end);
+        if (b <= a) continue;
+        const localStart = a - chunkStart;
+        const localEnd = b - chunkStart;
+        rows.push({
+          fromBlock: entry.index,
+          toBlock: entry.index,
+          fromOffset: entry.rawAt[a - entry.start],
+          toOffset: entry.rawAt[b - 1 - entry.start] + 1,
+          start: localStart,
+          end: localEnd,
+          tStart: timePrefix[Math.min(localStart, timePrefix.length - 1)],
+          tEnd: timePrefix[Math.min(localEnd, timePrefix.length - 1)],
+        });
+      }
+      at = to;
+    }
+    out.push(rows);
+    chunkStart += spokenWeight(chunk);
+  }
+  return out;
+}
+
+/**
+ * 当前朗读块在不在舒适视野里；不在就返回它该滚到的 `scrollTop`，在就返回 `null`。
+ *
+ * ★ 先看「在不在」再决定滚：正在念的段已经完整落在视野里还每段强行居中，屏幕
+ *   会隔几秒抖一下，读者自己翻回去看上文也立刻被拽走。只有它出了上下留白区才滚。
+ * ★ 目标位置放在视口上方 30% 而不是居中：紧接着要念的下一段在下面，留出下文比
+ *   上下对半更有用（也跟「阅读时视线落在上三分之一」的习惯一致）。
+ * ★ 用 `getBoundingClientRect` 的差值算，不用 `scrollIntoView()`：后者会把宿主的
+ *   外层页面容器一起滚走（与 `BookEbook` 搜索跳转那条注释同一个理由）。
+ *
+ * @returns {number | null} 新的 `scrollTop`；`null` = 不用滚。
+ */
+export function speakingScrollTop({
+  blockTop, blockBottom, frameTop, frameBottom, scrollTop, scrollHeight, clientHeight,
+}) {
+  if (!(clientHeight > 0)) return null;
+  const pad = Math.min(96, clientHeight * 0.2);
+  if (blockTop >= frameTop + pad && blockBottom <= frameBottom - pad) return null;
+  const wanted = scrollTop + (blockTop - frameTop) - clientHeight * 0.3;
+  const max = Math.max(0, scrollHeight - clientHeight);
+  if (!Number.isFinite(wanted)) return null;
+  return Math.max(0, Math.min(max, wanted));
+}
+
+/**
  * 「这一节该怎么念」——纯函数，所有会让人以为「按钮坏了」的分支都在这里显式给话。
  *
- * @returns {{ engine: 'cloud'|'local', voice: *, speed: number, chunks: string[], error: string }}
+ * @returns {{ engine: 'cloud'|'local', voice: *, speed: number, chunks: string[],
+ *   chunkSentences: Array<Array<object>>, error: string }}
  *   `error !== ''` 时调用方必须把原话递给用户（**不许 `catch(() => undefined)` 吞掉**）。
+ *   `chunkSentences[i]` 是第 i 个朗读切块里的句子 → 正文区间（听书逐句高亮用；
+ *   无 blocks 或对不上时为 `[]`）。
  */
 export function ebookSpeechPlan(text, {
-  voiceValue = '', rate = 1, cloudConfigured = false, neuttsReady = false, voices = [],
-  cloudChunk = SPEECH_CLOUD_CHUNK, localChunk = 600, pronunciation = true,
+  voiceValue = '', rate = 1, cloudConfigured = false, neuttsReady = false, mimoConfigured = false, voices = [],
+  cloudChunk = SPEECH_CLOUD_CHUNK, localChunk = 600, pronunciation = true, blocks = [],
 } = {}) {
   const parsed = parseSpeechVoice(voiceValue);
   const speed = normalizeSpeechSpeed(rate);
   const source = String(text ?? '');
 
-  // 走宿主 /synth 的两条引擎共用一次切块；没准备好时不许悄悄退回本机语音，
+  // 走宿主 /synth 的三条引擎共用一次切块；没准备好时不许悄悄退回本机语音，
   // 用户选的就是那个音色，换掉等于骗他。
   if (isHostSpeechEngine(parsed.engine)) {
-    const ready = parsed.engine === 'neutts' ? neuttsReady : cloudConfigured;
+    const ready = parsed.engine === 'neutts' ? neuttsReady
+      : parsed.engine === 'mimo' ? mimoConfigured : cloudConfigured;
     if (!ready) {
-      return { engine: 'cloud', voice: null, speed, chunks: [],
+      return { engine: 'cloud', speechEngine: parsed.engine, voice: null, speed, chunks: [], chunkSentences: [],
         error: parsed.engine === 'neutts'
           ? '本地 NeuTTS 还没装好。到「设置 → 朗读 → 本地 NeuTTS」看安装步骤。'
-          : '云端朗读还没填 API Key。到「设置 → 朗读」里填一个硅基流动的 Key。' };
+          : parsed.engine === 'mimo'
+            ? '小米 MiMo 还没填 API Key。到「设置 → 朗读 → 云端语音」里填一个 MiMo 的 Key。'
+            : '云端朗读还没填 API Key。到「设置 → 朗读」里填一个硅基流动的 Key。' };
     }
     const chunks = speechChunksForReading(source, cloudChunk, pronunciation);
     if (chunks.length === 0) {
-      return { engine: 'cloud', voice: null, speed, chunks: [], error: '这一节没有可朗读的正文' };
+      return { engine: 'cloud', speechEngine: parsed.engine, voice: null, speed, chunks: [], chunkSentences: [], error: '这一节没有可朗读的正文' };
     }
-    return { engine: 'cloud', voice: parsed.voice, speed, chunks, error: '' };
+    return { engine: 'cloud', speechEngine: parsed.engine, voice: parsed.voice, speed, chunks,
+      chunkSentences: chunkSentencesFor(blocks, chunks), error: '' };
   }
 
   // 本机路：没有中文语音就明说，绝不退回英语（中文会被英语音素念成噪音）。
   const picked = pickVoice(voices, parsed.voice);
   if (picked === null) {
-    return { engine: 'local', voice: null, speed, chunks: [],
+    return { engine: 'local', voice: null, speed, chunks: [], chunkSentences: [],
       error: '这台机器没有中文语音，中文书读不了' };
   }
   const chunks = speechChunksForReading(source, localChunk, pronunciation);
   if (chunks.length === 0) {
-    return { engine: 'local', voice: null, speed, chunks: [], error: '这一节没有可朗读的正文' };
+    return { engine: 'local', voice: null, speed, chunks: [], chunkSentences: [], error: '这一节没有可朗读的正文' };
   }
-  return { engine: 'local', voice: picked, speed, chunks, error: '' };
+  return { engine: 'local', speechEngine: 'system', voice: picked, speed, chunks,
+    chunkSentences: chunkSentencesFor(blocks, chunks), error: '' };
 }
 
 /**
@@ -255,16 +438,55 @@ export function ebookSpeechPlan(text, {
  *
  * ★ 为什么要适配：控制器只认一套接口，切换引擎时就不必写两份状态分支 ——
  *   两份分支正是「本机还在念、云端又开始念」这类双声的来源。
- * ★ 一次只 `speak()` 一块：Chromium 对超长 utterance 会静默截断，用户听完开头
- *   以为读完了。这条理由与 `ReaderPage.jsx:1915` 完全一致。
+ * ★ 逐句交给引擎（2026-12-29）：以前一次 `speak()` 一整块（约 600 字），进度只能
+ *   靠 `boundary` 事件或按字数估时 —— 而 Chromium 在 macOS 上本地语音不触发
+ *   `boundary`，估时偏快时高亮跑到声音前面（用户反馈「追随文字部分太快」）。
+ *   现在按 `chunkSentences` 给出的**句子行**逐句 `speak()`：句子何时开始/结束由引擎
+ *   自己的 `onend` 决定，高亮与声音同拍，不再有估算误差，也不用定时器。
+ *   `segments` 缺省（没有 blocks / 坐标对不上）时退回一整块一次 `speak()`。
+ * ★ 仍然一次只 `speak()` 一段（一句）：Chromium 对超长 utterance 会静默截断，
+ *   逐句反而更安全；句与句之间落在句号上的停顿也自然。
  */
 export function createLocalEngine({ synth, makeUtterance, onState = () => {}, onError = () => {} }) {
   let run = null;
   return {
-    play(chunks, { voice, speed, onProgress }) {
-      const token = { cancelled: false };
+    play(chunks, { voice, speed, onProgress, segments = null }) {
+      const token = { cancelled: false, failures: 0 };
       run = token;
-      const speakAt = (at) => {
+      const found = (synth.getVoices?.() ?? []).find(item => item.name === voice?.name);
+
+      /**
+       * 这一块要逐句念的文本与进度位置：`[{ text, fraction }]`。
+       * `segments[i]` 是该块的行（`chunkSentencesFor` 产物，`start / end` 是非空白坐标）。
+       * ★ 按非空白坐标换算回原文下标切片：保留句内空格，跳过句间换行。
+       * ★ fraction 取该行**时间区间中点**归一化：正好落在本行，不会因浮点误差
+       *   压到上一行的边界上（控制器用 `at < tEnd` 挑行）。
+       */
+      const unitsOf = (at) => {
+        const chunk = String(chunks[at] ?? '');
+        const rows = Array.isArray(segments?.[at]) ? segments[at] : [];
+        if (rows.length === 0) return [{ text: chunk, fraction: 0 }];
+        const rawAt = [];
+        for (let i = 0; i < chunk.length; i += 1) if (!/\s/.test(chunk[i])) rawAt.push(i);
+        const last = rows[rows.length - 1];
+        const totalTime = Number.isFinite(last.tEnd) ? last.tEnd : (last.end || 1);
+        const units = [];
+        for (const row of rows) {
+          const from = rawAt[Math.min(row.start, rawAt.length - 1)];
+          const to = rawAt[Math.min(Math.max(row.end - 1, 0), rawAt.length - 1)];
+          if (from === undefined || to === undefined || to < from) continue;
+          const text = chunk.slice(from, to + 1);
+          if (text.trim() === '') continue;
+          const time = Number.isFinite(row.tStart) && Number.isFinite(row.tEnd)
+            ? (row.tStart + row.tEnd) / 2
+            : row.start + 0.5;
+          units.push({ text, fraction: Math.min(0.999, time / totalTime) });
+        }
+        if (units.length === 0) return [{ text: chunk, fraction: 0 }];
+        return units;
+      };
+
+      const speakChunk = (at) => {
         if (token.cancelled) return;
         if (at >= chunks.length) {
           // 哨兵：这一节念完了。调用方据此把节内断点归零。
@@ -273,38 +495,50 @@ export function createLocalEngine({ synth, makeUtterance, onState = () => {}, on
           onState('idle');
           return;
         }
-        let utter;
-        try { utter = makeUtterance(chunks[at]); } catch (error) { run = null; onError(error); return; }
-        utter.lang = voice?.lang ?? 'zh-CN';
-        utter.rate = speed;
-        const found = (synth.getVoices?.() ?? []).find(item => item.name === voice?.name);
-        if (found) utter.voice = found;
-        utter.onend = () => { token.failures = 0; speakAt(at + 1); };
-        // ★ 0.87.0：单块失败不再终止整本书的朗读。
-        //   旧写法一次 error 就 `run = null` + `onError`，症状是「听到一半突然停」；
-        //   而 Chromium 的合成失败常常只波及某一块。连续 3 块都不出来才认定是真故障。
-        utter.onerror = (event) => {
+        const units = unitsOf(at);
+        const speakUnit = (k) => {
           if (token.cancelled) return;
-          const reason = event?.error ?? '';
-          // 这两种是我们自己调 cancel 时产生的，不是失败
-          if (reason === 'interrupted' || reason === 'canceled') { run = null; onState('idle'); return; }
-          token.failures = (token.failures ?? 0) + 1;
-          if (token.failures >= 3) {
-            run = null;
-            onState('idle');
-            onError(new Error(`这一段读不出来（连续 3 段合成失败：${reason || '未知原因'}）`));
-            return;
-          }
-          // 让出一拍再念下一块：在 error 回调里同步 speak 常被浏览器丢掉
-          globalThis.setTimeout(() => speakAt(at + 1), 0);
+          if (k >= units.length) { speakChunk(at + 1); return; }
+          const unit = units[k];
+          let utter;
+          try { utter = makeUtterance(unit.text); } catch (error) { run = null; onError(error); return; }
+          utter.lang = voice?.lang ?? 'zh-CN';
+          utter.rate = speed;
+          if (found) utter.voice = found;
+          utter.onend = () => { token.failures = 0; speakUnit(k + 1); };
+          // ★ 0.87.0：单段失败不再终止整本书的朗读。
+          //   旧写法一次 error 就 `run = null` + `onError`，症状是「听到一半突然停」；
+          //   而 Chromium 的合成失败常常只波及某一段。连续 3 段都不出来才认定是真故障。
+          utter.onerror = (event) => {
+            if (token.cancelled) return;
+            const reason = event?.error ?? '';
+            // 这两种是我们自己调 cancel 时产生的，不是失败
+            if (reason === 'interrupted' || reason === 'canceled') { run = null; onState('idle'); return; }
+            token.failures += 1;
+            if (token.failures >= 3) {
+              run = null;
+              onState('idle');
+              onError(new Error(`这一段读不出来（连续 3 段合成失败：${reason || '未知原因'}）`));
+              return;
+            }
+            // 让出一拍再念下一段：在 error 回调里同步 speak 常被浏览器丢掉
+            globalThis.setTimeout(() => speakUnit(k + 1), 0);
+          };
+          // ★ 先报进度再出声：这一句的起点马上点亮，不必等 onstart（有些语音不发 onstart）。
+          onProgress?.(at, unit.fraction);
+          synth.speak(utter);
         };
-        onProgress?.(at);
-        synth.speak(utter);
+        speakUnit(0);
       };
-      speakAt(0);
+
+      speakChunk(0);
     },
-    pause() { synth.pause?.(); },
-    resume() { synth.resume?.(); },
+    pause() {
+      synth.pause?.();
+    },
+    resume() {
+      synth.resume?.();
+    },
     stop() {
       if (run !== null) run.cancelled = true;
       run = null;
@@ -320,9 +554,13 @@ export function createLocalEngine({ synth, makeUtterance, onState = () => {}, on
  * @param options.planOf - `(text) => plan`，由 `ebookSpeechPlan` 包一层当前设置。
  * @param options.onState - `(phase: 'idle'|'playing'|'paused') => void`
  * @param options.notify  - `(message, isError) => void`，错误文案的唯一出口。
+ * @param options.onListenSentence - `({ fromBlock, fromOffset, toBlock, toOffset } | null) => void`：
+ *   当前正在念的正文句子（块内原始偏移），听书逐句高亮用。开播 / 换句 / 停 / 播完都会报；
+ *   同一句连续报只发一次（播放进度每 250ms 会来一次，不去重会让 React 每秒重渲染）。
  */
 export function createEbookSpeech({
   getText, planOf, notify = () => {}, onState = () => {}, onFinished = () => {},
+  onListenSentence = () => {},
   cloud = null, local = null, storage = null, bookId = '',
   getPage = () => 1, onListenPage = () => {},
   setTimer = globalThis.setTimeout, clearTimer = globalThis.clearTimeout,
@@ -333,21 +571,35 @@ export function createEbookSpeech({
   /** 定时关闭的计时器与「还剩多少分钟」。两者必须同生同灭，否则标签会说谎。 */
   let timer = null;
   let sleepMinutes = 0;
+  /** 最近一次报给高亮的句子；用串化比较，避免每 250ms 的进度都触发一次 React 重渲染。 */
+  let sentenceKey = '';
 
   const setState = (next) => { phase = next; onState(next); };
   const active = () => (engine === 'cloud' ? cloud : engine === 'local' ? local : null);
+
+  /** 当前朗读句子变了才报；`null` = 不亮（停播 / 播完 / 换节 / 无法映射）。 */
+  const reportSentence = (range) => {
+    const key = range === null
+      ? ''
+      : `${range.fromBlock}:${range.fromOffset}:${range.toBlock}:${range.toOffset}`;
+    if (key === sentenceKey) return;
+    sentenceKey = key;
+    onListenSentence(range);
+  };
 
   /** 两条路一起停 —— 只停当前那条，切换引擎时另一个还在响就是双声。 */
   function stop() {
     if (cloud !== null) cloud.stop();
     if (local !== null) local.stop();
     engine = '';
+    reportSentence(null);
     if (phase !== 'idle') setState('idle');
   }
 
   /** 播完 / 播失败：回到 idle，但不碰听位（听的是哪一节已经记下了）。 */
   function finish() {
     engine = '';
+    reportSentence(null);
     if (phase !== 'idle') setState('idle');
   }
 
@@ -380,22 +632,54 @@ export function createEbookSpeech({
     const remaining = startChunk > 0 ? plan.chunks.slice(startChunk) : plan.chunks;
     // 播放器回传 remaining 内的下标，换算回整节的绝对块号落盘。
     // `absolute >= chunks.length` 是「这一节念完了」的哨兵 ⇒ 块号归零，下次从头听。
-    const onProgress = (localIndex) => {
+    const sentencesByChunk = Array.isArray(plan.chunkSentences) ? plan.chunkSentences : [];
+    let reportedChunk = startChunk;
+    const onProgress = (localIndex, fraction = 0) => {
       const absolute = startChunk + localIndex;
       const done = absolute >= plan.chunks.length;
-      const chunk = done ? 0 : absolute;
-      writeListenProgress(storage, bookId, { page: heard, chunk });
-      onListenPage(heard, chunk);
-      // ★ 只有播放器自然播完的哨兵才会走到这里：stop / fail / 换节 / 定时
-      //   都不发这个信号，所以自动连播不会被误触发。
-      if (done) onFinished(heard);
+      if (done) {
+        reportedChunk = -1;
+        writeListenProgress(storage, bookId, { page: heard, chunk: 0 });
+        onListenPage(heard, 0);
+        // ★ 播完哨兵同时把高亮收掉：这一节已经念完了，留着最后一句亮在屏上
+        //   会让用户以为还在念（定时 / 手动停也走 reportSentence(null)）。
+        reportSentence(null);
+        // ★ 只有播放器自然播完的哨兵才会走到这里：stop / fail / 换节 / 定时
+        //   都不发这个信号，所以自动连播不会被误触发。
+        onFinished(heard);
+        return;
+      }
+      // ★ 只有换块才写听位 / 报界面：块内进度每 250ms 来一次，每次都写盘
+      //   等于给 localStorage 和 React 各加一条无意义的写入。
+      if (absolute !== reportedChunk) {
+        reportedChunk = absolute;
+        writeListenProgress(storage, bookId, { page: heard, chunk: absolute });
+        onListenPage(heard, absolute);
+      }
+      const rows = Array.isArray(sentencesByChunk[absolute]) ? sentencesByChunk[absolute] : [];
+      if (rows.length === 0) { reportSentence(null); return; }
+      // ★ 按**时间权重**挑句而不是字符数：标点后面的停顿也是音频时间，按字符数
+      //   算会让高亮在句号前就跳到下一句（用户反馈：追随文字部分太快）。
+      const lastRow = rows[rows.length - 1];
+      const total = Number.isFinite(lastRow.tEnd) ? lastRow.tEnd : lastRow.end;
+      const value = Number(fraction);
+      const at = (Number.isFinite(value) ? Math.min(0.9999, Math.max(0, value)) : 0) * total;
+      const hit = rows.find((row) => at < (Number.isFinite(row.tEnd) ? row.tEnd : row.end)) ?? lastRow;
+      reportSentence({
+        fromBlock: hit.fromBlock, fromOffset: hit.fromOffset,
+        toBlock: hit.toBlock, toOffset: hit.toOffset,
+      });
     };
     writeListenProgress(storage, bookId, { page: heard, chunk: startChunk });
     onListenPage(heard, startChunk);
 
     setState('playing');
     try {
-      player.play(remaining, { voice: plan.voice, speed: plan.speed, onProgress });
+      player.play(remaining, {
+        voice: plan.voice, speed: plan.speed, engine: plan.speechEngine, onProgress,
+        // ★ 本机引擎按这几行逐句交给 speechSynthesis：句子边界即引擎回调，高亮同拍。
+        segments: sentencesByChunk.slice(startChunk),
+      });
     } catch (error) {
       fail(error?.message ?? String(error));
     }
@@ -461,16 +745,23 @@ export function createEbookSpeech({
  *     —— 听书本来就是「切去干别的事，耳朵接着听」。
  */
 export function useEbookSpeech({
-  bookId, page, text, total = 0, notify = () => {}, onAutoNext = () => {},
+  bookId, page, text, blocks = null, total = 0, notify = () => {}, onAutoNext = () => {},
 }) {
   const storage = typeof globalThis.localStorage === 'undefined' ? null : globalThis.localStorage;
   const [phase, setPhase] = useState('idle');
   const [cloudConfigured, setCloudConfigured] = useState(false);
   const [neuttsReady, setNeuttsReady] = useState(false);
+  const [mimoConfigured, setMimoConfigured] = useState(false);
   const [voices, setVoices] = useState(() => globalThis.speechSynthesis?.getVoices?.() ?? []);
   const [listenProgress, setListenProgress] = useState(
     () => parseListenProgress(storage?.getItem?.(listenKey(bookId)), total, page),
   );
+  /**
+   * 正在念的正文句子 `{ fromBlock, fromOffset, toBlock, toOffset } | null`
+   * （听书逐句跟随高亮用，2026-12-29）。只在播放 / 暂停且听的是当前节时生效；
+   * 不落盘、不进听位 —— 听位仍是 `{ page, chunk }`。
+   */
+  const [activeSentence, setActiveSentence] = useState(null);
   const listenPage = listenProgress.page;
   /** 定时关闭的档位（分钟）。0 = 没开。不持久化：这是「这一次」的意图。 */
   const [sleepMinutes, setSleepMinutes] = useState(0);
@@ -481,20 +772,32 @@ export function useEbookSpeech({
    *   最容易被忽略的串味 —— 用户会觉得「我明明调过」。
    */
   const [speechRate, setSpeechRateState] = useState(() => readSpeechRate(storage));
+  /**
+   * 当前朗读声音（`npr.speechVoice` 原值）。
+   * ★ 电子书页没有声音下拉，声音是在设置页「朗读偏好」里改的；这里存一份 state
+   *   是为了让 FAB 的提示（本机 / 云端 / 估算花费）立刻跟着变 —— 只在 useMemo 里
+   *   现读 localStorage 不算依赖，别处改完标题会一直写着旧引擎。
+   */
+  const [speechVoice, setSpeechVoiceState] = useState(() => storage?.getItem?.(SPEECH_VOICE_KEY) ?? '');
 
   // ★ 所有会被一次性闭包捕获的值都走 ref：点击那一刻创建的控制器不该锁死旧语速 /
   //   旧音色 / 旧正文，否则「播放中改语速没反应」「翻了页还在念旧节」。
   const latest = useRef({
-    text, page, total, cloudConfigured, neuttsReady, voices, onAutoNext,
+    text, blocks, page, total, cloudConfigured, neuttsReady, mimoConfigured, voices, onAutoNext,
     autoNext: readAutoNext(storage),
   });
   latest.current = {
-    text, page, total, cloudConfigured, neuttsReady, voices, onAutoNext,
+    text, blocks, page, total, cloudConfigured, neuttsReady, mimoConfigured, voices, onAutoNext,
     autoNext: readAutoNext(storage),
   };
   const controllerRef = useRef(null);
   const cloudRef = useRef(null);
   const localRef = useRef(null);
+  /** 最近一次看到的声音偏好；用来判断「是换了声音」还是别的偏好变了。 */
+  const voiceRef = useRef(speechVoice);
+  /** 声音变化的提示要在事件回调里发，走 ref 拿最新 notify（它是一个 prop）。 */
+  const notifyRef = useRef(notify);
+  notifyRef.current = notify;
 
   useEffect(() => {
     let cancelled = false;
@@ -505,11 +808,13 @@ export function useEbookSpeech({
           if (cancelled) return;
           setCloudConfigured(body?.configured === true);
           setNeuttsReady(body?.neutts?.ready === true);
+          setMimoConfigured(body?.mimo?.configured === true);
         })
         .catch(() => {
           if (cancelled) return;
           setCloudConfigured(false);
           setNeuttsReady(false);
+          setMimoConfigured(false);
         });
     };
     load();
@@ -542,7 +847,7 @@ export function useEbookSpeech({
       cloudRef.current = createCloudPlayer({
         fetchAudio: (chunk, options) => fetchCloudAudio(SPEECH_API_PREFIX, chunk, {
           ...options,
-          engine: parseSpeechVoice(storage?.getItem?.(SPEECH_VOICE_KEY) ?? '').engine,
+          engine: options.engine ?? parseSpeechVoice(storage?.getItem?.(SPEECH_VOICE_KEY) ?? '').engine,
         }),
         onState: (next) => { if (next === 'idle') controllerRef.current?.finish(); },
         onError: (error) => { controllerRef.current?.finish(); notify(error.message, true); },
@@ -557,8 +862,12 @@ export function useEbookSpeech({
         rate: readSpeechRate(storage),
         cloudConfigured: latest.current.cloudConfigured,
         neuttsReady: latest.current.neuttsReady,
+        mimoConfigured: latest.current.mimoConfigured,
         voices: latest.current.voices,
         pronunciation: isPronunciationEnabled(storage),
+        // ★ 切块 → 正文块的映射只认这一节自己的 blocks：拿错一节的块，高亮会亮到
+        //   别的段落上且看起来完全正常（与译文套错节同一个错法）。
+        blocks: latest.current.blocks ?? [],
       }),
       notify,
       onState: setPhase,
@@ -566,6 +875,7 @@ export function useEbookSpeech({
         const { autoNext, total: count, onAutoNext: next } = latest.current;
         if (autoNext && Number.isInteger(count) && count > 0 && heard < count) next(heard + 1);
       },
+      onListenSentence: (range) => setActiveSentence(range),
       cloud: cloudRef.current,
       local: localRef.current,
       storage,
@@ -590,19 +900,39 @@ export function useEbookSpeech({
   }, [ensureController]);
 
   /**
-   * 语速会被**另一个页面**改（文章阅读页的 ⋯ 菜单写的是同一个键）。
-   * 本组件不会因此重新挂载 ⇒ state 恒旧，而 `planOf` 是从 storage 现读的，
-   * 于是出现「标签写着『正常』、实际念得很快」—— 界面说谎比报错更难查。
-   * 翻页、窗口重新获得焦点、以及本页自己改完时都重读一次，两边才对得上。
+   * 声音 / 语速会被**另一个页面**改（设置页「朗读偏好」写的是同一个键）。
+   * 本组件不会因此重新挂载 ⇒ state 恒旧，`hint` 会一直写着旧引擎与旧价格。
+   * ★ 声音改了还必须**停掉正在播 / 暂停着的那一轮**：引擎与音色是 `play()` 那一刻
+   *   交给播放器的，之后改键不会换掉正在响的音频；而暂停时按钮上仍写着「听本节」，
+   *   点下去走 `resume()` 接着念的还是旧声音 —— 用户看到的就是「设置里换了声音，
+   *   回电子书点听本节不生效」。停掉之后下一次点击才会按新声音重新起播。
+   * ★ 监听 `SPEECH_PREFS_EVENT`（`writeSpeechPrefs` 广播）、`npr-settings-changed`
+   *   （设置页保存 Key / 自动选云端声音）与窗口重新获得焦点（跨窗口兜底）。
+   *   早先这里写的是 `npr-speech-rate-changed` —— 根本没有这个事件名，语速同步
+   *   实际上只靠 focus 兜底。
    */
   useEffect(() => {
-    const sync = () => setSpeechRateState(readSpeechRate(storage));
+    const sync = () => {
+      const nextVoice = storage?.getItem?.(SPEECH_VOICE_KEY) ?? '';
+      if (nextVoice !== voiceRef.current) {
+        voiceRef.current = nextVoice;
+        setSpeechVoiceState(nextVoice);
+        const controller = controllerRef.current;
+        if (controller !== null && controller.phase !== 'idle') {
+          controller.stop();
+          notifyRef.current('已更换朗读声音，朗读已停。再点「听本节」会按新声音从停下的地方继续', false);
+        }
+      }
+      setSpeechRateState(readSpeechRate(storage));
+    };
     sync();
+    globalThis.addEventListener?.(SPEECH_PREFS_EVENT, sync);
+    globalThis.addEventListener?.('npr-settings-changed', sync);
     globalThis.addEventListener?.('focus', sync);
-    globalThis.addEventListener?.('npr-speech-rate-changed', sync);
     return () => {
+      globalThis.removeEventListener?.(SPEECH_PREFS_EVENT, sync);
+      globalThis.removeEventListener?.('npr-settings-changed', sync);
       globalThis.removeEventListener?.('focus', sync);
-      globalThis.removeEventListener?.('npr-speech-rate-changed', sync);
     };
   }, [storage, page]);
 
@@ -611,8 +941,10 @@ export function useEbookSpeech({
       next,
       storage,
       controller: controllerRef.current,
-      cloud: isHostSpeechEngine(parseSpeechVoice(storage?.getItem?.(SPEECH_VOICE_KEY) ?? '').engine)
-        && (latest.current.cloudConfigured || latest.current.neuttsReady),
+      // ★ 只有硅基流动「换语速 = 重新合成重新计费」；MiMo 恒按 1× 合成缓存、
+      //   靠 playbackRate 变速，换语速命中同一份缓存，不花第二次钱。
+      cloud: parseSpeechVoice(storage?.getItem?.(SPEECH_VOICE_KEY) ?? '').engine === 'siliconflow'
+        && latest.current.cloudConfigured,
       notify,
     });
     setSpeechRateState(result.rate);
@@ -624,7 +956,7 @@ export function useEbookSpeech({
    * 实际什么都不会发生。**依赖里不能带 `total`**：目录加载完也会改它，
    * 那会把用户刚设的定时顺手清掉。
    */
-  useEffect(() => { setSleepMinutes(0); }, [bookId]);
+  useEffect(() => { setSleepMinutes(0); setActiveSentence(null); }, [bookId]);
 
   /**
    * ★ 换书 / 目录加载完要**重读听位**：`useState` 的初始化只在挂载时跑一次，
@@ -665,7 +997,7 @@ export function useEbookSpeech({
   const hint = useMemo(() => {
     if (phase === 'playing') return '暂停朗读';
     if (phase === 'paused') return '继续朗读';
-    const engine = parseSpeechVoice(storage?.getItem?.(SPEECH_VOICE_KEY) ?? '').engine;
+    const engine = parseSpeechVoice(speechVoice).engine;
     const resume = listenProgress.page === page && listenProgress.chunk > 0;
     const verb = resume ? '继续听' : '听这一节';
     const at = resume
@@ -674,15 +1006,28 @@ export function useEbookSpeech({
     if (engine === 'neutts' && neuttsReady) {
       return `${verb}（本地 NeuTTS，不花钱）${at}`;
     }
+    if (engine === 'mimo') {
+      return mimoConfigured
+        ? `${verb}（小米 MiMo，限时免费）${at}`
+        : `${verb}（小米 MiMo 还没填 Key）${at}`;
+    }
     const cloud = cloudConfigured && engine === 'siliconflow';
     if (!cloud) return `${verb}（本机语音，不花钱）${at}`;
     const cost = estimateSpeechCost(text);
     const money = cost < 0.01 ? '不到 1 分钱' : `约 ¥${cost.toFixed(2)}`;
     return `${verb}（云端${money}）${at}`;
-  }, [phase, cloudConfigured, neuttsReady, text, listenPage, listenProgress, page, storage]);
+  }, [phase, cloudConfigured, neuttsReady, mimoConfigured, speechVoice, text, listenPage, listenProgress, page]);
+
+  /**
+   * 给 BookEbook 的「当前朗读句子」：只在正在播 / 暂停**且听的就是眼前这一节**时成立。
+   * ★ 两道闸门缺一不可：停播后 `activeSentence` 理论上已被 `onListenSentence(null)` 清掉，
+   *   但界面切到别的节的那一帧 `phase` 还可能是 playing；只听 `listenProgress.page === page`
+   *   才不会把上一节的高亮画到这一节同号的句子上。
+   */
+  const speakingSentence = phase !== 'idle' && listenProgress.page === page ? activeSentence : null;
 
   return {
-    phase, toggle, stop, sleep, sleepMinutes, listenPage, listenProgress,
+    phase, toggle, stop, sleep, sleepMinutes, listenPage, listenProgress, speakingSentence,
     resumeFromSaved: () => ensureController().resumeFromSaved(),
     hint, speechRate, changeRate, rateText: speechRateLabel(speechRate),
   };

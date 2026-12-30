@@ -15,7 +15,7 @@
  *   「听起来差不多」，而是「拼接结果字节数 === 各块纯帧字节数之和」。
  */
 
-import { SILICON_PRICE_PER_KB, estimateSpeechCost, speechBytes } from './speech.js';
+import { MIMO_PRICE_PER_KB, SILICON_PRICE_PER_KB, estimateSpeechCost, speechBytes } from './speech.js';
 
 /**
  * 单次导出的字节上限：36 KB ≈ 12000 汉字 ≈ 1.8 元 / 约 50 分钟语音。
@@ -46,34 +46,50 @@ export function safeFileName(title, page) {
  */
 export function planSpeechExport(text, {
   title = '', page = 1, cloudConfigured = false, free = false,
-  maxBytes = EXPORT_MAX_BYTES, pricePerKb = SILICON_PRICE_PER_KB,
+  maxBytes = EXPORT_MAX_BYTES, pricePerKb, engine = 'siliconflow',
 } = {}) {
+  const rate = pricePerKb === undefined
+    ? (engine === 'mimo' ? MIMO_PRICE_PER_KB : SILICON_PRICE_PER_KB)
+    : pricePerKb;
   const source = String(text ?? '');
   const bytes = speechBytes(source);
   const chars = [...source.replace(/\s/g, '')].length;
   const empty = {
-    ok: false, bytes, chars, cost: 0, minutes: 0, free,
+    ok: false, bytes, chars, cost: 0, minutes: 0, free, engine, pricePerKb: rate,
     filename: safeFileName(title, page),
   };
   if (source.trim() === '') return { ...empty, error: '这一节没有可导出的正文' };
   if (!cloudConfigured) {
-    return { ...empty, error: '导出音频要用云端朗读。先到「设置 → 朗读」填一个硅基流动的 API Key。' };
+    return {
+      ...empty,
+      error: engine === 'mimo'
+        ? '导出音频要用小米 MiMo 云端朗读。先到「设置 → 朗读 → 云端语音」里填一个 MiMo 的 API Key。'
+        : '导出音频要用云端朗读。先到「设置 → 朗读」填一个硅基流动的 API Key。',
+    };
   }
   if (bytes > maxBytes) {
     const kb = Math.round(bytes / 1024);
     const limitKb = Math.round(maxBytes / 1024);
+    if (rate === 0) {
+      // 免费引擎仍设单节上限（控制请求数与时长），但不该吓用户「要几十块钱」
+      return {
+        ...empty,
+        error: `这一节有 ${kb} KB 正文，超过单次导出的 ${limitKb} KB 上限。`
+          + '请只导出当前这一节，或分成几段导出（别一次导出整本书，几百次请求要跑很久）。',
+      };
+    }
     return {
       ...empty,
       error: `这一节有 ${kb} KB 正文，超过单次导出的 ${limitKb} KB 上限。`
         + '请只导出当前这一节，别一次导出整本书（按字节计费，整本要几十块钱和几百次请求）。',
     };
   }
-  const cost = free || pricePerKb === 0 ? 0
-    : pricePerKb === SILICON_PRICE_PER_KB
+  const cost = free || rate === 0 ? 0
+    : rate === SILICON_PRICE_PER_KB
       ? estimateSpeechCost(source)
-      : (bytes / 1000) * pricePerKb;
+      : (bytes / 1000) * rate;
   return {
-    ok: true, error: '', bytes, chars, cost, free,
+    ok: true, error: '', bytes, chars, cost, free, engine, pricePerKb: rate,
     minutes: Math.max(1, Math.ceil(chars / CHARS_PER_MINUTE)),
     filename: safeFileName(title, page),
   };
@@ -84,6 +100,10 @@ export function exportQuote(plan) {
   if (plan.free === true) {
     return `导出这一节：约 ${plan.minutes} 分钟的语音，${plan.chars} 字，本机合成不花钱。`
       + '已合成的段落会命中本机缓存。';
+  }
+  if (plan.engine === 'mimo' && (plan.pricePerKb ?? MIMO_PRICE_PER_KB) === 0) {
+    return `导出这一节：约 ${plan.minutes} 分钟的语音，${plan.chars} 字，小米 MiMo 当前限时免费。`
+      + '已合成的段落会命中本机缓存。按原速导出（语速档位只影响实时播放）。';
   }
   const money = plan.cost < 0.01 ? '不到 1 分钱' : `约 ¥${plan.cost.toFixed(2)}`;
   return `导出这一节：最多 ${money}、约 ${plan.minutes} 分钟的语音，${plan.chars} 字。`

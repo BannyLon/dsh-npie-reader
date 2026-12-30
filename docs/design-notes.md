@@ -6,6 +6,31 @@
 
 以下缺陷在实现里已修复，每条都有回归用例：
 
+- ★ **听书高亮跑到声音前面 / 设置里换了声音继续播旧音色**（0.94.0）。
+  现象：用户反馈（2026-12-29）电子书「听本节」的本机语音高亮比声音快；随后设置页把
+  声音改了，暂停后点 FAB「继续」仍在念旧音色，且没有任何提示。
+  根因：本机引擎原先把整块交给 `speechSynthesis`，按字数估时驱动高亮 —— 而 Chromium
+  在 macOS 上本地语音不触发 `boundary`，估时必然跑偏；电子书页监听的事件名
+  `npr-speech-rate-changed` 根本不存在（真实事件是 `npr-speech-prefs-changed`），
+  换声音后那一轮播放器仍拿着 `play()` 时的旧音频。
+  修法：本机改为按 `chunkSentences` 的句子逐句 `speak()`，句子边界就是引擎的 `onend`；
+  云端用 `timeupdate` 的 `currentTime / duration` 并按 `spokenTimeWeight` 加权标点停顿
+  换算到句；电子书页改听真实事件与窗口聚焦，发现声音变了就停掉正在/暂停的那一轮并
+  提示；FAB 暂停态写「继续」，提示里的引擎随配置刷新。
+  守卫用例：`test/ebook-speech.test.mjs`（句映射 / 块边界切开 / 时间权重 / 本机逐句
+  回调），`test/speech.test.mjs`（云端 `timeupdate`），`test/book-hooks-render.test.mjs`
+  （真渲染逐句点亮、与划线同层、全中文退化），`test/ebook-marks.test.mjs`（第三层切割）。
+
+- ★ **云端朗读变异门禁在 Node 24 上「红了但抓不到名字」**（0.94.0）。
+  现象：`node scripts/verify-speech-mutants.mjs` 的 20 条变异体（原 12 条 + 新 8 条 MiMo）
+  全部被判「变红了，但红的不是预期那条」，而脚本打印的失败用例列表为空。
+  根因：`failingNames()` 只认 TAP 的 `not ok N - …`，脚本里 `spawnSync(node, ['--test', …])`
+  没钉 reporter；Node 22 起非 TTY 下默认也改用 spec（本机 Node 24.22.1 实测，与 0.93.8
+  `verify-all.mjs` 的 `test` 门禁 2026-12-06 踩的是同一个坑），`names` 恒为空。
+  修法：`runTests()` 显式传 `--test-reporter=tap`，基线与变异体都稳定产出 TAP。
+  守卫用例：`test/verify-gate-tap.test.mjs` 新增一条静态判据，钉住
+  `verify-speech-mutants.mjs` 必须含 `--test-reporter=tap`；实跑 20/20 命中预期用例名。
+
 - ★★ **fake-ip 放行之后没人问「代理真正连到哪里」—— 域名所有者配一条 `A 127.0.0.1` 就能借道**（0.93.4）。
   现象：TUN / 虚拟 IP 模式下，系统解析对**任何**域名都回 `198.18/15` 的占位地址，守卫把它
   当「这台机器有代理」放行。可真正的连接由**代理按域名**解析 —— 一个域名所有者只要在自己的

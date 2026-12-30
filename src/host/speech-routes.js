@@ -21,9 +21,11 @@
 
 import { isTrustedLocalRequest } from './trust.js';
 import {
+  MIMO_MODEL, MIMO_PRICE_PER_KB, MIMO_STYLE_PROMPT, MIMO_STYLE_PROMPT_MAX,
+  MIMO_VOICE_DEFAULT, MIMO_VOICES,
   NEUTTS_VOICE_DEFAULT, NEUTTS_VOICES, SILICON_MODEL, SILICON_PRICE_PER_KB,
   SILICON_VOICE_DEFAULT, SILICON_VOICES, SPEECH_API_PREFIX, SPEECH_CHUNK_MAX,
-  maskApiKey,
+  maskApiKey, normalizeMimoStylePrompt,
 } from '../speech.js';
 import { probeNeutts } from './neutts.js';
 
@@ -33,8 +35,12 @@ export { SPEECH_API_PREFIX };
 /** `/synth` 的 body 上限。1000 个汉字 ≈ 3 KB，留足 JSON 转义与空格。 */
 const SYNTH_BODY_LIMIT = 16 * 1024;
 
-/** `/config` 的 body 上限。一个 Key 是几十字节，1 KB 已经过分宽裕。 */
-const CONFIG_BODY_LIMIT = 1024;
+/**
+ * `/config` 的 body 上限。
+ * Key 是几十字节；自定义风格指令上限 600 字（中文 UTF-8 最多约 1.8 KB），
+ * 加上 JSON 转义与空格，1 KB 不够 —— 2026-12-30 从 1024 抬到 8192。
+ */
+const CONFIG_BODY_LIMIT = 8 * 1024;
 
 function sendJson(res, status, body) {
   const payload = JSON.stringify(body);
@@ -72,12 +78,20 @@ async function readBody(req, limit) {
  *   synth: ReturnType<import('./speech.js').createSpeechSynth>,
  *   getApiKey: () => string,
  *   setApiKey: (key: string) => Promise<void>,
+ *   getMimoApiKey?: () => string,
+ *   setMimoApiKey?: (key: string) => Promise<void>,
+ *   getMimoStylePrompt?: () => string,
+ *   setMimoStylePrompt?: (prompt: string) => Promise<void>,
  *   log?: (message: string) => void,
  *   neuttsProbe?: typeof probeNeutts,
  *   modelDir?: string,
  * }} deps
  */
-export function makeSpeechRoutes({ synth, getApiKey, setApiKey, log = () => {}, neuttsProbe = probeNeutts, modelDir = '' }) {
+export function makeSpeechRoutes({
+  synth, getApiKey, setApiKey, getMimoApiKey = () => '', setMimoApiKey = null,
+  getMimoStylePrompt = () => '', setMimoStylePrompt = null,
+  log = () => {}, neuttsProbe = probeNeutts, modelDir = '',
+}) {
   /** 探测结果缓存 10 秒：GET /config 会被多个入口调用，不该每次都 spawn 一次 Python。 */
   let probeCache = null;
   async function neuttsStatus(force = false) {
@@ -91,6 +105,8 @@ export function makeSpeechRoutes({ synth, getApiKey, setApiKey, log = () => {}, 
   function configPayload(neutts = null) {
     const key = String(getApiKey() ?? '');
     const configured = key.trim() !== '';
+    const mimoKey = String(typeof getMimoApiKey === 'function' ? getMimoApiKey() : '').trim();
+    const mimoConfigured = mimoKey !== '';
     const state = neutts === null
       ? { ready: false, reason: '', hint: '' }
       : { ready: neutts.ready === true, reason: neutts.reason ?? '', hint: neutts.hint ?? '' };
@@ -98,14 +114,29 @@ export function makeSpeechRoutes({ synth, getApiKey, setApiKey, log = () => {}, 
       ok: true,
       // ★ 「已配置」的判据是**去掉空白后非空**，与合成器里那条判据同源
       configured,
-      // ★ 走宿主 `/synth` 的引擎有云端和本地 NeuTTS 两条；客户端下拉与导出靠这个总开关
-      synthReady: configured || state.ready,
+      // ★ 走宿主 `/synth` 的引擎有三条；客户端下拉与导出靠这个总开关
+      synthReady: configured || state.ready || mimoConfigured,
       masked: maskApiKey(key.trim()),
       model: SILICON_MODEL,
       voiceDefault: SILICON_VOICE_DEFAULT,
       pricePerKb: SILICON_PRICE_PER_KB,
       chunkMax: SPEECH_CHUNK_MAX,
       voices: SILICON_VOICES,
+      mimo: {
+        configured: mimoConfigured,
+        masked: maskApiKey(mimoKey),
+        model: MIMO_MODEL,
+        voiceDefault: MIMO_VOICE_DEFAULT,
+        pricePerKb: MIMO_PRICE_PER_KB,
+        voices: MIMO_VOICES,
+        // ★ 2026-12-30：风格指令是用户自己写的自然语言，不是凭证，可以回给界面
+        //   （设置页的输入框要显示已保存的内容）。空串表示用 `stylePromptDefault`。
+        stylePrompt: normalizeMimoStylePrompt(
+          typeof getMimoStylePrompt === 'function' ? getMimoStylePrompt() : '',
+        ),
+        stylePromptDefault: MIMO_STYLE_PROMPT,
+        stylePromptMax: MIMO_STYLE_PROMPT_MAX,
+      },
       neutts: {
         ...state,
         voices: NEUTTS_VOICES,
@@ -135,8 +166,55 @@ export function makeSpeechRoutes({ synth, getApiKey, setApiKey, log = () => {}, 
         } catch {
           return sendJson(res, 400, { ok: false, error: '请求内容不是合法的 JSON' });
         }
-        if (!Object.hasOwn(body, 'apiKey') || typeof body.apiKey !== 'string') {
+        /**
+         * ★ 2026-12-30：同一个 POST 现在承载两件事 —— 写 API Key 与写 MiMo 的
+         *   自定义风格指令。两者都**只在本机信任栅栏后**可写，且一次只改一项：
+         *   混在一起提交时无法判断「哪一项写失败了」，且调用方（设置页）本来就
+         *   是两个独立按钮。字段靠 `apiKey` / `stylePrompt` 是否存在区分。
+         */
+        const hasKey = Object.hasOwn(body, 'apiKey');
+        const hasStyle = Object.hasOwn(body, 'stylePrompt');
+        if (!hasKey && !hasStyle) {
+          return sendJson(res, 400, { ok: false, error: '缺少 apiKey 或 stylePrompt 字段' });
+        }
+        if (hasKey && hasStyle) {
+          return sendJson(res, 400, { ok: false, error: '一次只能改一项：API Key 或风格指令' });
+        }
+        if (hasStyle) {
+          if (body.engine !== 'mimo') {
+            return sendJson(res, 400, { ok: false, error: '只有小米 MiMo 支持自定义风格指令' });
+          }
+          if (typeof setMimoStylePrompt !== 'function') {
+            return sendJson(res, 501, { ok: false, error: '小米 MiMo 配置尚未接入宿主' });
+          }
+          if (typeof body.stylePrompt !== 'string') {
+            return sendJson(res, 400, { ok: false, error: '风格指令必须是字符串' });
+          }
+          // ★ 先归一（去控制字符 / 修剪空白），再按归一后的长度判上限：
+          //   否则「600 字内容 + 换行」会被当成超长，而实际内容并没有超。
+          const prompt = normalizeMimoStylePrompt(body.stylePrompt);
+          if (prompt.length > MIMO_STYLE_PROMPT_MAX) {
+            return sendJson(res, 400, { ok: false, error: `风格指令太长（最多 ${MIMO_STYLE_PROMPT_MAX} 字，当前 ${prompt.length} 字）` });
+          }
+          try {
+            await setMimoStylePrompt(prompt);
+          } catch (error) {
+            log(`[朗读] 保存风格指令失败：${error?.message ?? error}`);
+            return sendJson(res, 500, { ok: false, error: '保存失败，设置文件可能不可写' });
+          }
+          return sendJson(res, 200, configPayload(await neuttsStatus()));
+        }
+        if (typeof body.apiKey !== 'string') {
           return sendJson(res, 400, { ok: false, error: '缺少 apiKey 字段' });
+        }
+        // ★ 按 engine 指定写哪把 Key；不传时默认 siliconflow（兼容 0.55.0 以来的调用方）。
+        //   不允许把 MiMo Key 写进 speechApiKey（反之亦然），也不允许给本机/NeuTTS 塞 Key。
+        const target = body.engine === undefined ? 'siliconflow' : body.engine;
+        if (target !== 'siliconflow' && target !== 'mimo') {
+          return sendJson(res, 400, { ok: false, error: '这个朗读引擎不支持配置 API Key' });
+        }
+        if (target === 'mimo' && typeof setMimoApiKey !== 'function') {
+          return sendJson(res, 501, { ok: false, error: '小米 MiMo 配置尚未接入宿主' });
         }
         /**
          * ★ Key 里的空白**先剔掉**再存：从控制台复制时常带一个换行，存进去之后
@@ -150,7 +228,8 @@ export function makeSpeechRoutes({ synth, getApiKey, setApiKey, log = () => {}, 
           return sendJson(res, 400, { ok: false, error: 'API Key 里有非法字符（应当是一串英文字母与数字）' });
         }
         try {
-          await setApiKey(next);
+          if (target === 'mimo') await setMimoApiKey(next);
+          else await setApiKey(next);
         } catch (error) {
           log(`[朗读] 保存 API Key 失败：${error?.message ?? error}`);
           return sendJson(res, 500, { ok: false, error: '保存失败，设置文件可能不可写' });

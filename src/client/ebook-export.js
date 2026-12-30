@@ -147,7 +147,7 @@ export function createEbookExport({
         if (done[index] !== undefined) continue; // 续跑：跳过已合成的块
         try {
           const result = await fetchChunk(chunks[index], {
-            voice: plan.voice, speed: plan.speed, signal: controller.signal,
+            voice: plan.voice, speed: plan.speed, engine: plan.engine, signal: controller.signal,
           });
           if (controller.signal.aborted) return;
           done[index] = result.bytes ?? result;
@@ -186,9 +186,12 @@ export function createEbookExport({
       notify(`文件没存下来：${error?.message ?? String(error)}`, true);
       return;
     }
-    const spent = billedBytes > 0
-      ? `本次实际计费约 ¥${((billedBytes / 1000) * SILICON_PRICE_PER_KB).toFixed(2)}`
-      : '全部命中本机缓存、没有产生新的费用';
+    const rate = plan.pricePerKb ?? SILICON_PRICE_PER_KB;
+    const spent = rate === 0
+      ? '本次未产生费用（当前免费）'
+      : billedBytes > 0
+        ? `本次实际计费约 ¥${((billedBytes / 1000) * rate).toFixed(2)}`
+        : '全部命中本机缓存、没有产生新的费用';
     notify(`已导出 ${plan.filename}（${chunks.length} 块）· ${spent}`);
     plan = null;
     chunks = [];
@@ -233,8 +236,9 @@ export function useEbookExport({ bookId, page, text, title, notify = () => {} })
   const [phase, setPhase] = useState('idle');
   const [progress, setProgress] = useState({ done: 0, total: 0 });
   const [cloudOk, setCloudOk] = useState(false);
-  const latest = useRef({ page, text, title, cloudOk });
-  latest.current = { page, text, title, cloudOk };
+  const [mimoOk, setMimoOk] = useState(false);
+  const latest = useRef({ page, text, title, cloudOk, mimoOk });
+  latest.current = { page, text, title, cloudOk, mimoOk };
   const controllerRef = useRef(null);
 
   useEffect(() => {
@@ -242,8 +246,14 @@ export function useEbookExport({ bookId, page, text, title, notify = () => {} })
     const load = () => {
       fetch(`${SPEECH_API_PREFIX}/config`, { cache: 'no-store' })
         .then(response => (response.ok ? response.json() : null))
-        .then(body => { if (!cancelled) setCloudOk(body?.synthReady === true || body?.configured === true); })
-        .catch(() => { if (!cancelled) setCloudOk(false); });
+        .then((body) => {
+          if (cancelled) return;
+          setCloudOk(body?.synthReady === true || body?.configured === true);
+          setMimoOk(body?.mimo?.configured === true);
+        })
+        .catch(() => {
+          if (!cancelled) { setCloudOk(false); setMimoOk(false); }
+        });
     };
     load();
     globalThis.addEventListener?.('npr-settings-changed', load);
@@ -257,15 +267,20 @@ export function useEbookExport({ bookId, page, text, title, notify = () => {} })
         const now = latest.current;
         const parsed = parseSpeechVoice(storage?.getItem?.(SPEECH_VOICE_KEY) ?? '');
         const host = isHostSpeechEngine(parsed.engine);
+        const engine = host ? parsed.engine : 'siliconflow';
         const voice = host ? parsed.voice : SILICON_VOICE_DEFAULT;
         return {
           ...planSpeechExport(now.text, {
-            title: now.title, page: now.page, cloudConfigured: now.cloudOk,
-            free: parsed.engine === 'neutts',
+            title: now.title, page: now.page,
+            // ★ 按所选引擎各自查 Key 配没配：不能用「随便哪一家配了」的总开关放行，
+            //   否则只填了硅基流动、选了 MiMo，点导出会先报确认、再在合成时报没 Key。
+            cloudConfigured: engine === 'mimo' ? now.mimoOk : now.cloudOk,
+            free: engine === 'neutts',
+            engine,
           }),
           text: now.text,
           voice,
-          speed: normalizeSpeechSpeed(Number(storage?.getItem?.(SPEECH_RATE_KEY)) || 1),
+          speed: engine === 'mimo' ? 1 : normalizeSpeechSpeed(Number(storage?.getItem?.(SPEECH_RATE_KEY)) || 1),
         };
       },
       chunkOf: value => speechChunksForReading(
@@ -273,9 +288,9 @@ export function useEbookExport({ bookId, page, text, title, notify = () => {} })
       ),
       fetchChunk: (chunk, options) => fetchExportChunk(SPEECH_API_PREFIX, chunk, {
         ...options,
-        engine: isHostSpeechEngine(parseSpeechVoice(storage?.getItem?.(SPEECH_VOICE_KEY) ?? '').engine)
+        engine: options.engine ?? (isHostSpeechEngine(parseSpeechVoice(storage?.getItem?.(SPEECH_VOICE_KEY) ?? '').engine)
           ? parseSpeechVoice(storage?.getItem?.(SPEECH_VOICE_KEY) ?? '').engine
-          : 'siliconflow',
+          : 'siliconflow'),
       }),
       download: downloadBytes,
       notify,

@@ -15,6 +15,8 @@
  *   「一块失败要停在这里、不许跳过去继续念」—— 留在组件里就只能读源码断言。
  */
 
+import { normalizeSpeechSpeed, speechUsesPlaybackRate, synthSpeedForEngine } from '../speech.js';
+
 /**
  * @param {{
  *   fetchAudio: (text: string, options: { voice: string, speed: number, signal: AbortSignal }) => Promise<Blob>,
@@ -70,7 +72,9 @@ export function createCloudPlayer({ fetchAudio, createAudio, onState = () => {},
     if (cached !== undefined) return cached;
     const job = fetchAudio(target.chunks[index], {
       voice: target.options.voice,
-      speed: target.options.speed,
+      // ★ MiMo 恒按 1× 合成（它的接口没有数值 speed），倍速交给下面的 playbackRate：
+      //   同一段文本换语速时直接命中缓存，不再发一次合成请求。
+      speed: synthSpeedForEngine(target.options.engine, target.options.speed),
       signal: target.controller.signal,
     });
     target.blobs.set(index, job);
@@ -111,6 +115,8 @@ export function createCloudPlayer({ fetchAudio, createAudio, onState = () => {},
       }
     }
     audio.src = url;
+    // 不支持服务端倍速的引擎（MiMo）在这里精确调速；其余引擎保持 1×（语速已在合成参数里）。
+    audio.playbackRate = target.applyPlaybackRate ? normalizeSpeechSpeed(target.options.speed) : 1;
     try {
       await audio.play();
       // ★ 只有真的出声了才报进度：取块失败时不能把「没听到的块」记成断点。
@@ -126,6 +132,24 @@ export function createCloudPlayer({ fetchAudio, createAudio, onState = () => {},
     const target = run;
     if (target === null || target.cancelled) return;
     void playAt(target, target.index + 1);
+  });
+
+  /**
+   * 块内进度（2026-12-29）：逐句跟随高亮要知道这一块念到哪了。
+   *
+   * ★ 用 `currentTime / duration`：TTS 音频语速在块内基本均匀，按播放时长取比例
+   *   比按句数猜稳；`playbackRate` 变速不改变这个比例（分子分母都是媒体时间）。
+   * ★ 拿不到 duration（元数据未就绪 / 某些流）时不报，高亮停在块首句，不抛错。
+   * ★ 只报「当前块内的比例」，不碰断点：断点仍只在真正换块时更新。
+   */
+  audio.addEventListener('timeupdate', () => {
+    const target = run;
+    if (target === null || target.cancelled || target.index < 0) return;
+    const duration = Number(audio.duration);
+    const current = Number(audio.currentTime);
+    if (!Number.isFinite(duration) || duration <= 0 || !Number.isFinite(current)) return;
+    const fraction = Math.min(0.999, Math.max(0, current / duration));
+    target.options?.onProgress?.(target.index, fraction);
   });
 
   audio.addEventListener('error', () => {
@@ -149,6 +173,7 @@ export function createCloudPlayer({ fetchAudio, createAudio, onState = () => {},
       }
       const target = {
         chunks, options, index: -1, cancelled: false,
+        applyPlaybackRate: speechUsesPlaybackRate(options?.engine),
         controller: new AbortController(),
         urls: new Set(),
         blobs: new Map(),

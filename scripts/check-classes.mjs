@@ -111,11 +111,13 @@ const NOT_CLASSES = new Set([
   // CSS 侧用 `linear-gradient(… var(--npr-progress) …)` 画「已播段」。
   // 与上面 `npr-range-fill` 同一个套路：纯 CSS 读不到 input 的值。
   'npr-progress',
-  // 朗读偏好（0.50）：这两个是 `addEventListener` 的**自定义事件名**，不是类名。
-  // `article-speech.js` 派发 `npr-speech-prefs-changed`、`ebook-speech.js` 监听
-  // `npr-speech-rate-changed` —— 检查器扫字符串字面量时会把它们当类名，
-  // 但它们永远不会出现在 CSS 选择器里。与上面 `npr-prompts-changed` 同类。
-  'npr-speech-prefs-changed', 'npr-speech-rate-changed',
+  // 朗读偏好（0.50）：这是 `addEventListener` 的**自定义事件名**，不是类名。
+  // `article-speech.js` 写偏好后广播它，设置页 / 阅读页 / 电子书页监听后重读。
+  // 检查器扫字符串字面量时会把它们当类名，但它们永远不会出现在 CSS 选择器里。
+  // 与上面 `npr-prompts-changed` 同类。
+  // （早先这里还有 `npr-speech-rate-changed`：那是 ebook-speech.js 监听的一个
+  //   **不存在的**事件名，2026-12-29 已改成监听上面这个真事件。）
+  'npr-speech-prefs-changed',
 ]);
 
 // 有意保留的语义钩子：只用于在 DOM 上标记区块边界，没有对应样式。

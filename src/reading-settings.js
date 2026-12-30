@@ -1,6 +1,7 @@
 /** Reading appearance: shared defaults, options, and validation for both halves. */
 import { AI_MODEL_DEFAULT, isValidAiModel } from './ai-model.js';
 import { LIBRARY_PATH_DEFAULT, normalizeBookSources, normalizeLibraryListIds } from './library.js';
+import { MIMO_STYLE_PROMPT_MAX } from './speech.js';
 
 export const READING_DEFAULTS = {
   readingTheme: 'auto',
@@ -122,6 +123,24 @@ export const READING_DEFAULTS = {
    *   `POST /speech/config`，设置弹窗那份旧快照没有资格覆盖它。
    */
   speechApiKey: '',
+  /**
+   * 朗读用的**小米 MiMo API Key**。
+   *
+   * ★ 与 `speechApiKey` 完全同一条纪律，但**必须单独存一个字段**：两家供应商的
+   *   Key 不通用，共用一个字段的话，填了 MiMo Key 就会把硅基流动的 Key 盖掉，
+   *   更糟的是把硅基流动的 Key 发到 `api.xiaomimimo.com` 去。
+   * ★ 同样落在宿主设置里、`publicSettings()` 显式剔除、登记进 `LIVE_WRITTEN_SETTINGS`，
+   *   界面只看 `GET /speech/config` 回的掩码。
+   */
+  mimoApiKey: '',
+  /**
+   * 小米 MiMo 的自定义风格指令（2026-12-30）。空串 = 用默认旁白指令。
+   *
+   * ★ 写者是 `POST /speech/config`，登记在 `settings-patch.js` 的
+   *   `LIVE_WRITTEN_SETTINGS` 里 —— 与 `mimoApiKey` 一对，防止设置弹窗的
+   *   旧快照提交回来把它清空。
+   */
+  mimoStylePrompt: '',
   /**
    * 字幕翻成中文用哪条路（0.84.0）：`auto` / `google` / `model`。
    *
@@ -357,7 +376,7 @@ export function validateSettings(patch = {}) {
       if (!['original', 'translation', 'rewrite'].includes(value)) throw new Error('无效默认版本');
     } else if (key === 'customFont') {
       if (typeof value !== 'string' || value.length > 100) throw new Error('自选字体名最长 100 字符');
-    } else if (key === 'speechApiKey') {
+    } else if (key === 'speechApiKey' || key === 'mimoApiKey') {
       /**
        * 朗读用的 API Key。
        *
@@ -370,6 +389,12 @@ export function validateSettings(patch = {}) {
       if (typeof value !== 'string') throw new Error('API Key 必须是字符串');
       if (value.length > 200) throw new Error('API Key 最长 200 字符');
       if (value !== '' && !/^[\x21-\x7e]+$/.test(value)) throw new Error('API Key 里有非法字符');
+    } else if (key === 'mimoStylePrompt') {
+      // ★ 2026-12-30：自定义风格指令。与 `POST /speech/config` 同一套判据
+      //   （长度上限取自 speech.js 的同一个常量，不在这里抄数字）。
+      if (typeof value !== 'string') throw new Error('风格指令必须是字符串');
+      if (value.length > MIMO_STYLE_PROMPT_MAX) throw new Error(`风格指令最长 ${MIMO_STYLE_PROMPT_MAX} 字符`);
+      if (/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/.test(value)) throw new Error('风格指令里有控制字符');
     } else if (key === 'aiModel' || key === 'digestModel') {
       // ★ 判据与 `parseAiModel` 同源（都走 `isValidAiModel`）。两处各写一遍的话，
       //   会出现「设置页存下来了、宿主解析成 null」⇒ 静默回退到默认模型，
