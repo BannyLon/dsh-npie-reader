@@ -306,7 +306,7 @@ describe('接线：判据真的接进了渲染与宿主', () => {
   });
 
   it('★ 先读缓存再翻（否则翻回上一页会重花一次钱）', () => {
-    assert.match(service, /readSection\(book\.id, order, \{ chars: section\.chars \}\)/,
+    assert.match(service, /readSection\(book\.id, order, \{ chars: section\.chars, sourceHash \}\)/,
       'translateEbookSection 没先查缓存');
     assert.match(service, /if \(cached !== null\)[\s\S]{0,200}?cached: true/,
       '缓存命中后没有直接返回');

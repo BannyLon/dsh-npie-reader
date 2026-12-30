@@ -63,7 +63,7 @@ export function downloadBytes(filename, bytes, env = {}) {
   const urlApi = env.url ?? globalThis.URL;
   const BlobCtor = env.Blob ?? globalThis.Blob;
   if (!doc || !urlApi || typeof BlobCtor === 'undefined') throw new Error('当前环境不支持导出文件');
-  const href = urlApi.createObjectURL(new BlobCtor([bytes], { type: 'audio/mpeg' }));
+  const href = urlApi.createObjectURL(new BlobCtor([bytes], { type: env.mime ?? 'audio/mpeg' }));
   const link = doc.createElement('a');
   link.href = href;
   link.download = filename;

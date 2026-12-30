@@ -32,6 +32,7 @@ import { formatBytes, isEbookExtension, stateOf } from '../library.js';
 import { AnnotationPanel } from './AnnotationPanel.jsx';
 import { BookCompanion } from './BookCompanion.jsx';
 import { BookDigestPanel } from './BookDigestPanel.jsx';
+import { BookGlossary } from './BookGlossary.jsx';
 import { BookEbookToc } from './BookEbookToc.jsx';
 import { BookFindPanel } from './BookFindPanel.jsx';
 import { DigestCard } from './DigestCard.jsx';
@@ -44,11 +45,13 @@ import {
   anchorOfSelection, blockSpans, marksForBlock, splitByOverlays,
 } from './ebook-marks.js';
 import { withoutMismatch } from '../annotation-relocate.js';
+import { exportFilename } from '../bilingual-export.js';
 import { useEbookExport } from './ebook-export.js';
+import { downloadBytes } from './ebook-export.js';
 import { outlineEntries, runningHead } from './ebook-outline.js';
 import { Icon } from './icons.jsx';
 import {
-  fetchAnnotations, fetchEbookFind, fetchEbookIndex, fetchEbookSection,
+  fetchAnnotations, fetchEbookExport, fetchEbookFind, fetchEbookIndex, fetchEbookSection,
   fetchEbookTranslation, fetchEbookTranslationIndex, postAnnotation, postDigestEbook,
   postEbookTranslation, saveBookState,
 } from './library-api.js';
@@ -311,11 +314,17 @@ export function BookEbook({
   const [modeWanted, setModeWanted] = useState('original');
   /** 「原文 / 对照 / 译文」那颗菜单有没有展开。 */
   const [modeOpen, setModeOpen] = useState(false);
-  const [zhState, setZhState] = useState({ n: null, status: 'idle', error: '', map: null, coverage: null });
+  const [zhState, setZhState] = useState({ n: null, status: 'idle', error: '', map: null, coverage: null, quality: null });
   /** 重试计数：只为了让「重试」按钮能重新触发同一个 effect。 */
   const [zhAttempt, setZhAttempt] = useState(0);
+  /** 下一次请求要**绕过缓存强制重翻**的节号（0.96.0，译文过短告警旁的「重翻这一节」）。 */
+  const zhForceRef = useRef(new Set());
+  /** 术语表面板（0.96.0）是否打开。 */
+  const [glossaryOpen, setGlossaryOpen] = useState(false);
   /** 这本书已译过几节（工具栏与提示行的副信息）。`null` = 还没问过。 */
   const [zhDone, setZhDone] = useState(null);
+  /** 整本成品导出（0.95.0）：正在导出哪种格式（`''` = 空闲）。 */
+  const [bookExport, setBookExport] = useState('');
   /*
    * ★ 这里**故意没有** `job` / `jobBusy` / `jobError` 三个 state（0.60.0 搬走了）。
    *   整本翻译的状态活在 `translate-hub.js` 里：它跨书、跨页面，是模块级单例。
@@ -546,7 +555,7 @@ export function BookEbook({
    */
   useEffect(() => {
     if (!zhOn || status !== 'ready' || section === null || section.n !== page) return undefined;
-    setZhState({ n: page, status: 'loading', error: '', map: null, coverage: null });
+    setZhState({ n: page, status: 'loading', error: '', map: null, coverage: null, quality: null });
     let alive = true;
     (async () => {
       try {
@@ -559,16 +568,20 @@ export function BookEbook({
             error: '',
             map: mapOfEntries(cached.entries),
             coverage: cached.coverage ?? null,
+            quality: cached.quality ?? null,
           });
           setZhDone((prev) => (prev === null ? prev : (prev.includes(page) ? prev : [...prev, page].sort((a, b) => a - b))));
           return;
         }
         // 没有可翻的块：说「这一节不需要对照」，不发请求。
         if (blockSegments(section.blocks).length === 0) {
-          setZhState({ n: page, status: 'skip', error: '', map: null, coverage: null });
+          setZhState({ n: page, status: 'skip', error: '', map: null, coverage: null, quality: null });
           return;
         }
-        const fresh = await postEbookTranslation(book.id, page);
+        // 0.96.0：只有「重翻这一节」按钮会往这个集合里放节号，其余路径照常吃缓存。
+        const force = zhForceRef.current.has(page);
+        zhForceRef.current.delete(page);
+        const fresh = await postEbookTranslation(book.id, page, { force });
         if (!alive) return;
         setZhState({
           n: page,
@@ -576,16 +589,17 @@ export function BookEbook({
           error: '',
           map: mapOfEntries(fresh.entries),
           coverage: fresh.coverage ?? null,
+          quality: fresh.quality ?? null,
         });
         setZhDone((prev) => (prev === null ? prev : (prev.includes(page) ? prev : [...prev, page].sort((a, b) => a - b))));
       } catch (error) {
         if (!alive) return;
         // 服务端明确说「没有可翻的英文」⇒ 不是错误，是这一节不需要对照。
         if (error?.code === 'EBOOK_NO_TEXT') {
-          setZhState({ n: page, status: 'skip', error: '', map: null, coverage: null });
+          setZhState({ n: page, status: 'skip', error: '', map: null, coverage: null, quality: null });
           return;
         }
-        setZhState({ n: page, status: 'error', error: String(error?.message ?? error), map: null, coverage: null });
+        setZhState({ n: page, status: 'error', error: String(error?.message ?? error), map: null, coverage: null, quality: null });
       }
     })();
     return () => { alive = false; };
@@ -1067,7 +1081,7 @@ export function BookEbook({
     setModeOpen(false);
     setModeWanted(next);
     if (next === 'original') {
-      setZhState({ n: null, status: 'idle', error: '', map: null, coverage: null });
+      setZhState({ n: null, status: 'idle', error: '', map: null, coverage: null, quality: null });
       setQuote(null);
     }
     api?.saveSettings?.({ ebookReadMode: next }).catch(() => {});
@@ -1320,6 +1334,29 @@ export function BookEbook({
     bookId: book.id, page, text: sectionText, title: book.title, notify,
   });
 
+  /**
+   * 整本译文成品导出（0.95.0）：用户点一下，宿主现组装字节，这里落成文件。
+   *
+   * ★ 读法跟随当前选择：中文书按原文导出；英文书在「对照 / 译文」下导出对应形态，
+   *   在「原文」下默认导出**双语对照**（用户点导出通常是想把译文带走）。
+   * ★ 未译段落不会消失：成品里保留原文并标「未译」，与阅读器同一口径。
+   */
+  const exportBook = async (format) => {
+    if (bookExport !== '') return;
+    const mode = chineseBook ? 'original' : (readMode === 'original' ? 'bilingual' : readMode);
+    setBookExport(format);
+    try {
+      const result = await fetchEbookExport(book.id, { format, mode });
+      const name = result.filename || exportFilename({ title: index?.title ?? book.title }, mode, format);
+      downloadBytes(name, result.bytes, { mime: result.contentType || 'application/octet-stream' });
+      notify?.(`已导出整本成品：${name}`);
+    } catch (error) {
+      notify?.(`导出失败：${error?.message ?? error}`, true);
+    } finally {
+      setBookExport('');
+    }
+  };
+
   const expandedChapter = digest.expandedN === 0
     ? null
     : (digest.outline.find(chapter => chapter.n === digest.expandedN) ?? null);
@@ -1417,11 +1454,18 @@ export function BookEbook({
               可翻的块 —— 书里夹着一节英文引文时，「对照」仍然该能用。
           */}
           <span className="npr-book-pill-tint">
+            {/*
+              ★ 这颗按钮**不随中文书置灰**（0.96.0）：菜单里不只有三种读法，还有
+                「导出整本成品」与「术语表」—— 它们对中文书同样有用（中文书按原文导出、
+                非中文书的译名统一）。0.62.0 把整颗按钮灰掉是为了不让中文书点开只看到
+                三句「不需要对照」，但 0.95.0 / 0.96.0 把导出与术语表也放进了这张菜单，
+                再灰整颗按钮等于把两个新功能在中文书上彻底关在门外（中文书是这个书库的
+                绝大多数）。所以现在**灰的是三个读法选项**，菜单本身始终能打开。
+            */}
             <button type="button" className={`npr-book-pill-item${zhOn ? ' is-on' : ''}`}
-              disabled={chineseBook}
               title={chineseBook
-                ? '这本书的正文是中文，不需要中英对照'
-                : `读法：${EBOOK_READ_MODES[readMode].label} —— 点开可选原文 / 对照 / 译文`}
+                ? '读法：原文（中文书不需要中英对照） —— 点开可导出整本成品或编辑术语表'
+                : `读法：${EBOOK_READ_MODES[readMode].label} —— 点开可选原文 / 对照 / 译文，也可导出整本或编辑术语表`}
               aria-haspopup="dialog" aria-expanded={modeOpen}
               onClick={() => setModeOpen(value => !value)}>
               <Icon name="languages" size={14} />
@@ -1434,6 +1478,8 @@ export function BookEbook({
                   {EBOOK_READ_MODE_ORDER.map((key) => (
                     <button key={key} type="button" className="npr-book-mode-item" role="radio"
                       aria-checked={readMode === key}
+                      disabled={chineseBook}
+                      title={chineseBook ? '这本书的正文是中文，不需要中英对照' : undefined}
                       onClick={() => chooseReadMode(key)}>
                       <span className="npr-book-mode-dot" aria-hidden="true" />
                       <span className="npr-book-mode-text">
@@ -1442,6 +1488,38 @@ export function BookEbook({
                       </span>
                     </button>
                   ))}
+                </div>
+                <div className="npr-book-export">
+                  <p className="npr-book-palette-label">导出整本成品（离线打开，不写插件目录）</p>
+                  <div className="npr-book-export-actions" role="group" aria-label="导出格式">
+                    {['html', 'md', 'epub'].map((format) => (
+                      <button key={format} type="button" className="npr-book-export-btn"
+                        disabled={bookExport !== ''}
+                        onClick={() => { void exportBook(format); }}>
+                        {bookExport === format
+                          ? '导出中…'
+                          : format === 'html' ? 'HTML' : format === 'md' ? 'Markdown' : 'EPUB'}
+                      </button>
+                    ))}
+                  </div>
+                  <p className="npr-book-export-note">
+                    {chineseBook
+                      ? '中文书按原文导出。'
+                      : readMode === 'original'
+                        ? '原文读法下默认导出双语对照。'
+                        : `按当前读法「${EBOOK_READ_MODES[readMode].label}」导出。`}
+                    {Array.isArray(zhDone) && zhDone.length > 0 ? ` 已译 ${zhDone.length} 节。` : ' 未译段落保留原文并标「未译」。'}
+                  </p>
+                </div>
+                {/* 0.96.0：术语表入口放在读法菜单底部（不占顶部胶囊项数）。 */}
+                <div className="npr-book-export">
+                  <p className="npr-book-palette-label">术语表（统一人名 / 地名的译名）</p>
+                  <div className="npr-book-export-actions" role="group" aria-label="术语表">
+                    <button type="button" className="npr-book-export-btn"
+                      onClick={() => { setModeOpen(false); setGlossaryOpen(true); }}>
+                      编辑术语表…
+                    </button>
+                  </div>
                 </div>
                 <p className="npr-book-palette-foot">
                   译文按节缓存，翻回读过的节是秒开。要一次译完整本，用左栏顶部的「澄境阅读助手」。
@@ -1707,7 +1785,8 @@ export function BookEbook({
                 */}
                 {zhOn && zhState.n === page && (zhState.status === 'loading' || zhState.status === 'skip' || zhState.status === 'error'
                   || (zhState.status === 'ready' && zhState.coverage !== null
-                    && zhState.coverage.done < zhState.coverage.total)) && (
+                    && zhState.coverage.done < zhState.coverage.total)
+                  || (zhState.status === 'ready' && zhState.quality?.suspicious === true)) && (
                   <div className={`npr-ebook-zh-note${zhState.status === 'error' ? ' is-error' : ''}`}
                     role={zhState.status === 'error' ? 'alert' : 'status'}>
                     {zhState.status === 'loading' && (
@@ -1729,6 +1808,18 @@ export function BookEbook({
                         本节 {zhState.coverage.total} 段，译出 {zhState.coverage.done} 段 ——
                         {zhOnly ? '缺的那几段先显示原文' : '缺的那几段保留原文'}
                       </span>
+                    )}
+                    {/* 0.96.0：译文长度明显短于原文的提示（不自动重翻，只提醒并给一键重翻）。 */}
+                    {zhState.status === 'ready' && zhState.quality?.suspicious === true && (
+                      <>
+                        <span>
+                          译文只有原文的 {Math.round((Number(zhState.quality.ratio) || 0) * 100)}%，可能被截断
+                        </span>
+                        <button type="button" onClick={() => {
+                          zhForceRef.current.add(page);
+                          setZhAttempt((value) => value + 1);
+                        }}>重翻这一节</button>
+                      </>
                     )}
                   </div>
                 )}
@@ -1959,6 +2050,15 @@ export function BookEbook({
             entry={digest.chapters[digest.expandedN]}
             onClose={digest.closeCard}
             onJump={go}
+          />
+        )}
+
+        {glossaryOpen && (
+          <BookGlossary
+            book={book}
+            notify={notify}
+            onStarted={() => { setZhDone(null); setZhAttempt((value) => value + 1); }}
+            onClose={() => setGlossaryOpen(false)}
           />
         )}
       </div>

@@ -1502,6 +1502,9 @@
 .npr-book-palette.is-mode { width: 252px; gap: 4px; padding: 10px; }
 .npr-book-mode-item { display: flex; align-items: flex-start; gap: 8px; width: 100%; padding: 7px 8px; border: 0; border-radius: 9px; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; transition: background .13s ease; }
 .npr-book-mode-item:hover { background: var(--npr-hover); }
+/* 中文书：三个读法灰掉，但菜单仍能打开去导出 / 编辑术语表（0.96.0）。 */
+.npr-book-mode-item:disabled { opacity: .45; cursor: default; }
+.npr-book-mode-item:disabled:hover { background: transparent; }
 /* 选中项靠**底色 + 实心点**两处一起说：只给底色的话，深色纸面（夜读）上几乎看不见；
    只给圆点的话，扫一眼分不出哪一行是当前那一行。 */
 .npr-book-mode-item[aria-checked="true"] { background: color-mix(in srgb, var(--npr-accent-strong) 11%, transparent); }
@@ -1518,6 +1521,17 @@
 .npr-book-mode-name { color: var(--npr-fg); font-size: 12px; line-height: 1.5; }
 .npr-book-mode-item[aria-checked="true"] .npr-book-mode-name { font-weight: 600; }
 .npr-book-mode-desc { color: color-mix(in srgb, var(--npr-fg) 58%, transparent); font-size: 10.5px; line-height: 1.55; }
+
+/* ---- 整本成品导出（0.95.0）：读法菜单底部那一块 ----
+   ★ 放在读法菜单里而不是顶部胶囊：胶囊的项数受真机几何门禁钉住（8 项），
+     而导出与「怎么读这本书」同属一本书级的动作，复用同一张面板不新增宽度。
+   ★ 三个按钮一行三列：窄面板（228px）下也要放得下，按钮字最短化（HTML / Markdown / EPUB）。 */
+.npr-book-export { display: grid; gap: 6px; margin-top: 6px; padding-top: 8px; border-top: 1px solid color-mix(in srgb, var(--npr-fg) 12%, transparent); }
+.npr-book-export-actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.npr-book-export-btn { min-height: 30px; padding: 4px 6px; border: 1px solid color-mix(in srgb, var(--npr-fg) 16%, transparent); border-radius: 8px; background: transparent; color: var(--npr-fg); font: inherit; font-size: 11px; line-height: 1.3; cursor: pointer; transition: background .13s ease; }
+.npr-book-export-btn:hover:not(:disabled) { background: var(--npr-hover); }
+.npr-book-export-btn:disabled { opacity: .5; cursor: default; }
+.npr-book-export-note { margin: 0; color: color-mix(in srgb, var(--npr-fg) 58%, transparent); font-size: 10.5px; line-height: 1.55; }
 
 /* 划词气泡：全中文模式下「划线 / 笔记」不可用（偏移锚在原文上），老老实实灰掉。
    一颗看着能点、点了没动静的按钮，比灰按钮更像「坏了」。 */
@@ -6317,4 +6331,57 @@ button.npr-src-row-name.is-editable:hover { color: var(--npr-accent-strong); }
 .npr-palette-foot {
   margin: 10px 14px 2px; padding-top: 8px; border-top: .5px solid var(--npr-border);
   font-size: 11px; color: var(--npr-faint);
+}
+
+/* ---- 术语表面板（0.96.0）----------------------------------------------- */
+.npr-gloss { display: grid; gap: 12px; min-width: 0; }
+.npr-gloss-head { display: flex; align-items: flex-start; gap: 12px; }
+.npr-gloss-heading { display: grid; gap: 4px; min-width: 0; }
+.npr-gloss-heading h3 { margin: 0; font-size: 14.5px; font-weight: 650; line-height: 1.35; }
+.npr-gloss-heading p { margin: 0; color: var(--npr-muted); font-size: 11.5px; line-height: 1.6; }
+.npr-gloss-close {
+  flex: none; margin-left: auto; font: inherit; font-size: 11.5px; padding: 4px 10px;
+  border-radius: 6px; cursor: pointer; border: .5px solid var(--npr-border);
+  background: transparent; color: var(--npr-muted);
+}
+.npr-gloss-close:hover { color: var(--npr-fg); border-color: var(--npr-border-strong); }
+.npr-gloss-note { margin: 0; padding: 12px; border-radius: 8px; background: var(--npr-bg); color: var(--npr-muted); font-size: 12px; line-height: 1.6; }
+.npr-gloss-error {
+  margin: 0; padding: 8px 10px; border-radius: 8px; font-size: 12px; line-height: 1.6;
+  color: var(--npr-fg); background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 10%, transparent);
+}
+.npr-gloss-list { display: grid; gap: 6px; max-height: 46vh; overflow-y: auto; padding-right: 2px; }
+.npr-gloss-row { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) minmax(0, .7fr) auto; gap: 6px; align-items: center; }
+.npr-gloss-input {
+  min-width: 0; width: 100%; font: inherit; font-size: 12px; padding: 6px 8px;
+  border-radius: 6px; border: .5px solid var(--npr-border); background: var(--npr-bg);
+  color: var(--npr-fg); outline: none;
+}
+.npr-gloss-input:focus { border-color: var(--npr-accent); }
+.npr-gloss-input.is-alias { color: var(--npr-muted); }
+.npr-gloss-arrow { color: var(--npr-faint); font-size: 12px; }
+.npr-gloss-del {
+  width: 26px; height: 26px; border-radius: 6px; border: .5px solid var(--npr-border);
+  background: transparent; color: var(--npr-muted); font: inherit; font-size: 14px; line-height: 1; cursor: pointer;
+}
+.npr-gloss-del:hover { color: var(--npr-fg); border-color: var(--npr-border-strong); }
+.npr-gloss-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.npr-gloss-btn {
+  font: inherit; font-size: 11.5px; padding: 6px 11px; border-radius: 7px; cursor: pointer;
+  border: .5px solid var(--npr-border); background: transparent; color: var(--npr-fg);
+}
+.npr-gloss-btn:hover:not(:disabled) { border-color: var(--npr-border-strong); }
+.npr-gloss-btn:disabled { opacity: .55; cursor: default; }
+.npr-gloss-btn.is-primary {
+  border-color: transparent; color: #fff;
+  background: var(--npr-accent-strong);
+}
+.npr-gloss-plan {
+  display: grid; gap: 8px; justify-items: start; padding: 10px 12px; border-radius: 9px;
+  background: color-mix(in srgb, var(--npr-accent) 9%, transparent);
+}
+.npr-gloss-plan p { margin: 0; font-size: 12px; line-height: 1.6; color: var(--npr-fg); }
+@media (max-width: 560px) {
+  .npr-gloss-row { grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto; }
+  .npr-gloss-row .npr-gloss-input.is-alias { grid-column: 1 / -1; }
 }

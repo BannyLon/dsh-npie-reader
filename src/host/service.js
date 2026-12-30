@@ -72,7 +72,7 @@ import {
   READING_CONTEXT_INTRO, bookReadingContext, diaryContext,
   readingMaterial, readingScopeInstruction, sanitizePaperMeta,
 } from '../reading-scope.js';
-import { aiModelInUse, createGenerationGuard, generateBookSynthesis, generateChapterDigest, generateEbookSectionTranslation, generateEpisodeDigest, generateReflectionOutline, generateRewrite, generateStructuredTranslation, listAiModels, translatePageParagraphs as translatePageParagraphsWithModel, translatePassage, translateSubtitleParagraphs } from './ai.js';
+import { aiModelInUse, createGenerationGuard, generateBookSynthesis, generateChapterDigest, generateEbookGlossaryTerms, generateEbookSectionTranslation, generateEpisodeDigest, generateReflectionOutline, generateRewrite, generateStructuredTranslation, listAiModels, translatePageParagraphs as translatePageParagraphsWithModel, translatePassage, translateSubtitleParagraphs } from './ai.js';
 import { isValidAiModel } from '../ai-model.js';
 import { DIGEST_MIN_CHARS } from './digest-prompt.js';
 import { SKILL_PROFILES, buildSkillPackage, detectProfile, skillSlugFor } from './book-skill.js';
@@ -86,8 +86,16 @@ import { createOcrRunner } from './ocr.js';
 import { createEbookStore } from './ebook/store.js';
 import { createEbookTranslationStore } from './ebook/translation-store.js';
 import { createPrefetchRunner } from './ebook/prefetch.js';
+import { glossaryDigest, isSectionRecordFresh, sectionSourceHash } from './ebook/source-hash.js';
+import { createEbookGlossaryStore } from './glossary-store.js';
+import { neighborExcerpts, planGlossaryRetranslation } from '../ebook-glossary.js';
+import { blockSegments } from '../ebook-translate.js';
 import { createPrefetchStatsStore } from './ebook/prefetch-stats.js';
 import { isEbookExtension, parseEbook } from './ebook/index.js';
+import { buildEpub } from './ebook/epub-write.js';
+import {
+  EXPORT_MODES, MAX_EXPORT_BYTES, buildExportHtml, buildExportMarkdown, exportFilename, summarizeTranslations,
+} from '../bilingual-export.js';
 import { pageTextOfBlocks, relocateAnnotations } from '../annotation-relocate.js';
 import { createAnnotationStore } from './annotation-store.js';
 import { createPageTranslationStore } from './page-translation-store.js';
@@ -497,6 +505,17 @@ export class RssService {
       log: message => ctx.logger.info(message),
     });
     /**
+     * 电子书**术语表**（0.96.0）：译名一致性的用户资产。
+     *
+     * ★ 与译文缓存分文件：译文可以因换书 / 重分节失效，术语是用户手工编过、
+     *   模型抽过的东西，不该跟着译文一起没。落盘守卫（ENOENT 区分、每日备份、
+     *   0600、原子 rename）在 `glossary-store.js` 里，按形状被 store 守卫扫描。
+     */
+    this.ebookGlossary = createEbookGlossaryStore({
+      path: joinPath(pluginDataDir(), 'ebook-glossary.json'),
+      log: message => ctx.logger.info(message),
+    });
+    /**
      * 整本预翻（0.59.0）：一次把这本书每一节都译好，之后读到哪节都是秒开。
      *
      * ★ **进度**没有自己的存储：它直接来自 `ebook-translations/` 里已有几节。
@@ -661,6 +680,14 @@ export class RssService {
         pageTranslationStore: this.pageTranslationStore,
         ebookTranslationOf: (book, n) => this.ebookTranslationOf(book, n),
         ebookTranslationIndex: book => this.ebookTranslationIndex(book),
+        // 离线成品导出（0.95.0）：宿主组装字节，客户端用 Blob 落成文件；不写盘。
+        exportEbook: (book, options) => this.exportEbook(book, options),
+        // 术语表（0.96.0）：读写 / 模型提取 / 选择性重译计划与队列。
+        ebookGlossaryOf: book => this.ebookGlossaryOf(book),
+        saveEbookGlossary: (book, terms) => this.saveEbookGlossary(book, terms),
+        generateEbookGlossary: book => this.generateEbookGlossary(book),
+        planEbookGlossaryRetranslation: book => this.planEbookGlossaryRetranslation(book),
+        retranslateEbookSections: (book, sections) => this.retranslateEbookSections(book, sections),
         // 整本预翻（0.59.0）三条：开 / 停 / 查进度。
         startEbookPrefetch: book => this.startEbookPrefetch(book),
         stopEbookPrefetch: bookId => this.stopEbookPrefetch(bookId),
@@ -1575,9 +1602,11 @@ export class RssService {
       error.code = 'EBOOK_SECTION';
       throw error;
     }
+    // ★ 源文哈希是缓存失效判据（0.96.0）：节字数相同但正文变过的书不再误用旧译文。
+    const sourceHash = sectionSourceHash(section);
 
     if (!force) {
-      const cached = await this.ebookTranslation.readSection(book.id, order, { chars: section.chars });
+      const cached = await this.ebookTranslation.readSection(book.id, order, { chars: section.chars, sourceHash });
       if (cached !== null) {
         return {
           n: order,
@@ -1585,6 +1614,8 @@ export class RssService {
           entries: [...cached.entries.entries()],
           coverage: cached.coverage,
           model: cached.model,
+          quality: cached.quality ?? null,
+          sourceHash,
         };
       }
     }
@@ -1594,10 +1625,19 @@ export class RssService {
     if (pending !== undefined) return await pending;
 
     const task = (async () => {
+      /*
+       * 术语表与邻节节选（0.96.0）：读失败按「没有术语表 / 没有邻节」翻译，
+       * 不因为一个附属文件读不出来就让整节翻不了。
+       */
+      const glossary = await this.ebookGlossary.read(book.id).then(
+        (entry) => entry.terms,
+        () => [],
+      );
+      const neighbors = neighborExcerpts(ebook.sections, order);
       const result = await generateEbookSectionTranslation(
         this.ctx,
         { blocks: section.blocks, title: section.title },
-        { model: this.aiModel(), signal, onChunk },
+        { model: this.aiModel(), signal, onChunk, glossary, neighbors },
       );
       /*
        * 写盘失败不影响这次结果：内存里已经有译文，用户能立刻读。
@@ -1606,11 +1646,15 @@ export class RssService {
        *   而那 6 节下次打开还得重翻、重花钱。`persisted: false` 就是那句话。
        */
       let persisted = true;
+      const glossaryHash = glossaryDigest(glossary);
       await this.ebookTranslation.writeSection(book.id, order, {
         chars: section.chars,
+        sourceHash,
+        glossaryHash,
         entries: result.entries,
         model: result.model,
         coverage: result.coverage,
+        quality: result.quality ?? null,
       }).catch((error) => {
         persisted = false;
         this.ctx.logger.warn(`[书架] 对照译文写失败 ${book.id}#${order}：${error?.message ?? error}`);
@@ -1621,6 +1665,9 @@ export class RssService {
         entries: result.entries,
         coverage: result.coverage,
         model: result.model,
+        quality: result.quality ?? null,
+        refilled: result.refilled ?? 0,
+        sourceHash,
         persisted,
       };
     })().finally(() => { this.ebookTranslationPending.delete(key); });
@@ -1645,14 +1692,17 @@ export class RssService {
       error.code = 'EBOOK_SECTION';
       throw error;
     }
-    const cached = await this.ebookTranslation.readSection(book.id, order, { chars: section.chars });
-    if (cached === null) return { n: order, available: false, entries: [], coverage: null };
+    const cached = await this.ebookTranslation.readSection(book.id, order, {
+      chars: section.chars, sourceHash: sectionSourceHash(section),
+    });
+    if (cached === null) return { n: order, available: false, entries: [], coverage: null, quality: null };
     return {
       n: order,
       available: true,
       entries: [...cached.entries.entries()],
       coverage: cached.coverage,
       model: cached.model,
+      quality: cached.quality ?? null,
     };
   }
 
@@ -1661,6 +1711,193 @@ export class RssService {
     if (!book || typeof book !== 'object') throw new Error('没有这本书');
     const sections = await this.ebookTranslation.listSections(book.id);
     return { sections, count: sections.length };
+  }
+
+  /**
+   * 导出电子书译文成品（0.95.0）：`html` / `md` / `epub`，读法 `bilingual` / `translation` / `original`。
+   *
+   * ★ 为什么在宿主组装、不落盘：成品是**一次性下载**（用户点一下拿走），
+   *   落盘要多一套目录、配额与清理规则；客户端拿到字节用 Blob 存成文件，
+   *   数据只在 `~/.dsh/storages/dsh-npie-reader/` 这条边界仍然成立（导出不写盘）。
+   * ★ 缓存校验与阅读器**同一判据**（节字数不一致就作废），不另写一套 ——
+   *   否则导出可能把上一本书的译文贴进这一本，而页面一片正常。
+   * ★ 译文缺失的段落在成品里标「未译」并保留原文，不伪造、不留空。
+   */
+  async exportEbook(book, { format = 'html', mode = 'bilingual', now } = {}) {
+    if (!book || typeof book !== 'object') throw new Error('没有这本书');
+    const fmt = String(format ?? 'html').trim().toLowerCase();
+    if (fmt !== 'html' && fmt !== 'md' && fmt !== 'epub') {
+      const error = new Error(`不支持的导出格式：${fmt || '(空)'}（只能是 html / md / epub）`);
+      error.code = 'EBOOK_EXPORT_FORMAT';
+      throw error;
+    }
+    const readMode = String(mode ?? 'bilingual').trim().toLowerCase();
+    if (!EXPORT_MODES.includes(readMode)) {
+      const error = new Error(`不支持的导出读法：${readMode || '(空)'}（只能是 bilingual / translation / original）`);
+      error.code = 'EBOOK_EXPORT_MODE';
+      throw error;
+    }
+    const ebook = await this.ebookOf(book);
+    const all = await this.ebookTranslation.readAll(book.id).catch(() => new Map());
+    const translations = new Map();
+    (ebook.sections ?? []).forEach((section, index) => {
+      const record = all.get(index + 1);
+      if (!record) return;
+      // 与阅读器同一道失效判据（0.96.0 起以源文哈希为主，旧缓存退回字数）。
+      if (!isSectionRecordFresh(section, record)) return;
+      translations.set(index + 1, record.entries);
+    });
+    const generatedAt = typeof now === 'string' && now !== '' ? now : new Date().toISOString();
+    let body;
+    let contentType;
+    if (fmt === 'html') {
+      body = Buffer.from(buildExportHtml({ ebook, translations, mode: readMode, generatedAt }), 'utf8');
+      contentType = 'text/html; charset=utf-8';
+    } else if (fmt === 'md') {
+      body = Buffer.from(buildExportMarkdown({ ebook, translations, mode: readMode }), 'utf8');
+      contentType = 'text/markdown; charset=utf-8';
+    } else {
+      body = buildEpub({ ebook, translations, mode: readMode, bookId: book.id, generatedAt });
+      contentType = 'application/epub+zip';
+    }
+    if (body.length > MAX_EXPORT_BYTES) {
+      const error = new Error(`导出的文件超过上限（${MAX_EXPORT_BYTES} 字节），请只导出译文或分段导出`);
+      error.code = 'EBOOK_EXPORT_TOO_LARGE';
+      throw error;
+    }
+    return {
+      filename: exportFilename(ebook, readMode, fmt),
+      contentType,
+      body,
+      bytes: body.length,
+      format: fmt,
+      mode: readMode,
+      stats: summarizeTranslations(ebook, translations),
+    };
+  }
+
+  // ---- 术语表（0.96.0）----------------------------------------------------
+
+  /** 读这本书的术语表。没有就是空表，不报错（界面直接显示「还没有术语」）。 */
+  async ebookGlossaryOf(book) {
+    if (!book || typeof book !== 'object') throw new Error('没有这本书');
+    const entry = await this.ebookGlossary.read(book.id);
+    return {
+      bookId: book.id,
+      targetLang: entry.targetLang,
+      terms: entry.terms,
+      updatedAt: entry.updatedAt,
+    };
+  }
+
+  /** 整表保存（手工编辑 / 删除 / 清空）。空数组 = 清空这本书的术语表。 */
+  async saveEbookGlossary(book, terms) {
+    if (!book || typeof book !== 'object') throw new Error('没有这本书');
+    if (!Array.isArray(terms)) {
+      const error = new Error('术语表必须是数组');
+      error.code = 'EBOOK_GLOSSARY_INVALID';
+      throw error;
+    }
+    const saved = await this.ebookGlossary.write(book.id, terms);
+    return {
+      bookId: book.id,
+      targetLang: saved.targetLang,
+      terms: saved.terms,
+      updatedAt: saved.updatedAt,
+    };
+  }
+
+  /**
+   * 从原文采样提取术语（**一次模型调用**，由界面按钮显式触发）。
+   *
+   * ★ 采样「首 / 中 / 尾共 5 节」而不是整本：整本几十万字塞不进上下文，
+   *   而且人名 / 地名在长篇里反复出现，5 节足够覆盖主要专有名词。
+   * ★ 每节只取前 3000 字：卷首术语密度通常最高，也把输入预算压到一万字上下。
+   * ★ 会替换这本书已有的术语表（界面在已有条目时先确认）。
+   */
+  async generateEbookGlossary(book) {
+    if (!book || typeof book !== 'object') throw new Error('没有这本书');
+    const ebook = await this.ebookOf(book);
+    const candidates = [];
+    (ebook.sections ?? []).forEach((section, index) => {
+      if (blockSegments(section?.blocks).length > 0) candidates.push({ n: index + 1, section });
+    });
+    if (candidates.length === 0) {
+      const error = new Error('这本书没有可用来提取术语的外文正文');
+      error.code = 'EBOOK_NO_TEXT';
+      throw error;
+    }
+    const picked = [];
+    if (candidates.length <= 5) {
+      picked.push(...candidates);
+    } else {
+      const used = new Set();
+      for (let i = 0; i < 5; i += 1) {
+        const index = Math.round((i * (candidates.length - 1)) / 4);
+        if (used.has(index)) continue;
+        used.add(index);
+        picked.push(candidates[index]);
+      }
+    }
+    const samples = picked.map(({ n, section }) => ({
+      n,
+      title: String(section?.title ?? ''),
+      text: blockSegments(section?.blocks)
+        .map((segment) => segment.text)
+        .join('\n')
+        .slice(0, 3000),
+    }));
+    const result = await generateEbookGlossaryTerms(this.ctx, samples, { model: this.aiModel() });
+    const saved = await this.ebookGlossary.write(book.id, result.terms);
+    return {
+      bookId: book.id,
+      targetLang: saved.targetLang,
+      terms: saved.terms,
+      updatedAt: saved.updatedAt,
+      sampled: result.sampled,
+      model: result.model,
+    };
+  }
+
+  /**
+   * 术语表变更后「哪些已译的节需要重译」——**只算账，不翻、不花钱**。
+   *
+   * 判据见 `planGlossaryRetranslation`：本节原文出现该术语，且当前译文没有新译名。
+   * 界面先把这份清单与字数报给用户，确认后再调 `retranslateEbookSections`。
+   */
+  async planEbookGlossaryRetranslation(book) {
+    if (!book || typeof book !== 'object') throw new Error('没有这本书');
+    const ebook = await this.ebookOf(book);
+    const glossary = await this.ebookGlossary.read(book.id);
+    if (glossary.terms.length === 0) {
+      return { sections: [], count: 0, chars: 0, glossaryHash: glossaryDigest([]) };
+    }
+    const all = await this.ebookTranslation.readAll(book.id).catch(() => new Map());
+    const translations = new Map();
+    (ebook.sections ?? []).forEach((section, index) => {
+      const record = all.get(index + 1);
+      if (!record) return;
+      if (!isSectionRecordFresh(section, record)) return;
+      translations.set(index + 1, record.entries);
+    });
+    const plan = planGlossaryRetranslation({
+      sections: ebook.sections,
+      translations,
+      terms: glossary.terms,
+    });
+    return { ...plan, glossaryHash: glossaryDigest(glossary.terms) };
+  }
+
+  /**
+   * 把用户确认过的节放进强制重译队列（复用整本预翻的调度器，立刻返回）。
+   *
+   * ★ 只有用户显式确认后界面才会调到这里 —— 术语表一改就自动重翻整本，
+   *   是花钱且不可撤销的动作，绝不能悄悄做（AGENTS 与报告都要求先报价）。
+   */
+  async retranslateEbookSections(book, sections) {
+    if (!book || typeof book !== 'object') throw new Error('没有这本书');
+    const list = Array.isArray(sections) ? sections : [];
+    return await this.ebookPrefetch.start(book, { forceSections: list });
   }
 
   /**

@@ -262,6 +262,79 @@ export async function postEbookPrefetch(bookId, action, { timeoutMs = 60_000 } =
 }
 
 /**
+ * 导出电子书译文成品（0.95.0）：`format` = `html` / `md` / `epub`，
+ * `mode` = `bilingual` / `translation` / `original`。
+ *
+ * ★ 返回字节而不是 JSON：成品可能几兆，客户端拿到直接落成文件（Blob 下载），
+ *   不经过应用内渲染，XSS 面为零。
+ * ★ 失败时宿主回 JSON `{ error, code }`，这里读出中文原因 —— 「导出失败」四个字
+ *   没法帮用户判断是格式写错、书还没解析完，还是体积超了。
+ * ★ 超时给到 2 分钟：整本 EPUB 打包（压缩几百节 XHTML）在冷启动时可能十几秒，
+ *   大书更久；20 秒默认值会在「就差一点」时把用户劝退。
+ */
+export async function fetchEbookExport(bookId, { format = 'html', mode = 'bilingual', timeoutMs = 120_000 } = {}) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const query = `format=${encodeURIComponent(format)}&mode=${encodeURIComponent(mode)}`;
+    const response = await fetch(
+      `${LIBRARY_API_PREFIX}/book/${encodeURIComponent(bookId)}/ebook/export?${query}`,
+      { headers: { accept: '*/*' }, cache: 'no-store', signal: controller.signal },
+    );
+    if (!response.ok) {
+      let body = null;
+      try { body = await response.json(); } catch { body = null; }
+      const error = new Error(body?.error ?? `导出失败（HTTP ${response.status}）`);
+      error.code = body?.code ?? '';
+      error.status = response.status;
+      throw error;
+    }
+    const header = response.headers?.get?.('x-ebook-export-filename') ?? '';
+    let filename = '';
+    if (header !== '') {
+      try { filename = decodeURIComponent(header); } catch { filename = header; }
+    }
+    return {
+      filename,
+      contentType: response.headers?.get?.('content-type') ?? '',
+      bytes: await response.arrayBuffer(),
+    };
+  } catch (error) {
+    if (controller.signal.aborted) throw new Error(`导出超时（${timeoutMs / 1000} 秒）`);
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * 电子书术语表（0.96.0）客户端入口。
+ *
+ * ★ 读 / 存 / 计划都是毫秒级；提取术语是一次模型调用，超时按 5 分钟给
+ *   （与逐节翻译同因：长上下文 + 推理模型可能跑很久）。
+ * ★ 重译只负责「入队」，立刻返回任务快照，进度复用整本预翻的轮询接口。
+ */
+export async function fetchEbookGlossary(bookId, { timeoutMs = 20_000 } = {}) {
+  return await jsonRequest(`/book/${encodeURIComponent(bookId)}/ebook/glossary`, {}, { timeoutMs });
+}
+
+export async function saveEbookGlossary(bookId, terms, { timeoutMs = 30_000 } = {}) {
+  return await jsonPost(`/book/${encodeURIComponent(bookId)}/ebook/glossary`, { terms }, { timeoutMs });
+}
+
+export async function generateEbookGlossary(bookId, { timeoutMs = 300_000 } = {}) {
+  return await jsonPost(`/book/${encodeURIComponent(bookId)}/ebook/glossary/generate`, {}, { timeoutMs });
+}
+
+export async function fetchEbookGlossaryPlan(bookId, { timeoutMs = 30_000 } = {}) {
+  return await jsonRequest(`/book/${encodeURIComponent(bookId)}/ebook/glossary/plan`, {}, { timeoutMs });
+}
+
+export async function postEbookGlossaryRetranslate(bookId, sections, { timeoutMs = 60_000 } = {}) {
+  return await jsonPost(`/book/${encodeURIComponent(bookId)}/ebook/glossary/retranslate`, { sections }, { timeoutMs });
+}
+
+/**
  * 书内搜索：在**全书正文**里找一处词，回 `{ query, total, truncated, sections, blocks,
  * chars, hits: [{ n, sectionTitle, block, start, end, snippet }] }`。
  *

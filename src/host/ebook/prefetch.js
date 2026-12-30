@@ -79,6 +79,29 @@ export function planPrefetch(ebook, translated = []) {
 }
 
 /**
+ * 强制重译的排期（0.96.0）：只翻用户点名的那些节，不因为磁盘上已有缓存而跳过。
+ *
+ * ★ 与 `planPrefetch` 分开：那条回答「这本书还有哪些节没译」（跳过已译），
+ *   这条回答「术语表变了，这些指定节要重翻」。把两者合成一个函数，会让
+ *   `total` / `cached` 的含义在同一份代码里漂移 —— 进度条的两个口径混用，
+ *   正是 0.64.0 修过的「已译完 36 节 + 进度 83%」那类 bug 的来源。
+ * ★ 只留「确实有可翻文字的节」：节号不存在、或那一节是纯中文 / 纯代码时
+ *   静默剔除，返回空清单由调用方报错（不要在这里抛，调用方更懂怎么解释）。
+ */
+export function planRetranslation(ebook, sections) {
+  const list = Array.isArray(ebook?.sections) ? ebook.sections : [];
+  const translatable = new Set();
+  list.forEach((section, index) => {
+    if (blockSegments(section?.blocks).length > 0) translatable.add(index + 1);
+  });
+  const wanted = (Array.isArray(sections) ? sections : [])
+    .map((value) => Number(value))
+    .filter((n) => Number.isInteger(n) && n >= 1 && n <= list.length);
+  const targets = [...new Set(wanted)].filter((n) => translatable.has(n)).sort((a, b) => a - b);
+  return { targets, skipped: [...new Set(wanted)].filter((n) => !translatable.has(n)) };
+}
+
+/**
  * 进度 0…1。
  *
  * `partialSection` 是**当前这一节内部**的进度（0…1，来自分批回调）。
@@ -195,6 +218,8 @@ export function createPrefetchRunner({
     return {
       bookId: run.bookId,
       state: run.state,
+      /** 这一轮是正常预翻还是强制重译（0.96.0，术语表变更后对指定节的队列重译）。 */
+      mode: run.mode ?? 'translate',
       /** 这本书的语种（0.62.0）：`zh` / `latin` / `unknown`。见 `planPrefetch`。 */
       script: run.script ?? 'unknown',
       total: run.total,
@@ -219,7 +244,7 @@ export function createPrefetchRunner({
   }
 
   /** 开始（或接回）整本预翻。解析失败就在这里抛 —— 让路由回一个能读懂的错。 */
-  async function start(book) {
+  async function start(book, options = {}) {
     const bookId = String(book?.id ?? '');
     if (bookId === '') throw new Error('没有这本书');
 
@@ -235,7 +260,31 @@ export function createPrefetchRunner({
     }
 
     const ebook = await resolveEbook(book);
-    const plan = planPrefetch(ebook, await translatedSections(bookId));
+    /*
+     * 0.96.0：可选 `forceSections` = 「只强制重译这几节」（术语表变更后由界面确认触发）。
+     * 其余路径与旧版逐字相同 —— 不传 options 就是原来的整本预翻。
+     */
+    const forceSections = Array.isArray(options?.forceSections) ? options.forceSections : [];
+    const retranslate = forceSections.length > 0;
+    const translated = await translatedSections(bookId);
+    const basePlan = planPrefetch(ebook, retranslate ? [] : translated);
+    let plan = basePlan;
+    if (retranslate) {
+      const picked = planRetranslation(ebook, forceSections);
+      if (picked.targets.length === 0) {
+        const error = new Error('没有需要重译的节（节号不存在，或那一节没有可翻的正文）');
+        error.code = 'EBOOK_SECTION';
+        throw error;
+      }
+      plan = {
+        ...basePlan,
+        total: picked.targets.length,
+        translatable: picked.targets,
+        skipped: [],
+        targets: picked.targets,
+        cached: 0,
+      };
+    }
     /*
      * ★ 中文书**在宿主这一层就拒掉**（0.62.0），不只是界面上不列出来。
      *   界面过滤解决的是「看不见」，这一句解决的是「点得到」：书单会变（用户刚
@@ -262,6 +311,8 @@ export function createPrefetchRunner({
     const run = {
       bookId,
       state: 'running',
+      mode: retranslate ? 'retranslate' : 'translate',
+      force: retranslate,
       script: plan.script,
       controller: new AbortController(),
       total: plan.total,
@@ -318,6 +369,8 @@ export function createPrefetchRunner({
       try {
         const result = await translateSection(book, ebook, n, {
           signal: run.controller.signal,
+          // 强制重译：绕过缓存，重花一次模型调用（只在术语表重译队列里为 true）。
+          force: run.force === true,
           // 分批回调：让长节在进度条上也动一下（见 `prefetchPercent`）。
           onChunk: ({ index, total }) => {
             if (run.current === null || run.current.n !== n) return;
@@ -401,6 +454,7 @@ export function createPrefetchRunner({
       // ★ 没有内存记录时，「没有任何待翻的节」就是 done —— 这是**磁盘**的结论，
       //   不是上一次运行的残留。进程重启后进度条仍然说真话，靠的就是这一句。
       state: plan.targets.length === 0 && plan.total > 0 ? 'done' : 'idle',
+      mode: 'translate',
       script: plan.script,
       total: plan.total,
       planned: plan.targets.length,

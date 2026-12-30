@@ -80,3 +80,7 @@ SOFTWARE.
 - **dalibre**：仅在 `CHANGELOG.md` 中作为「功能可移植性评估」的参考对象被提及，
   本仓库不包含其任何代码。
 - **calibre**：仅在测试用例注释中出现，用于描述 calibre 生成的电子书结构特征。
+- **translate-book**（`deusyu/translate-book`，MIT，Copyright (c) 2025 Rainman）：
+  仅在 `docs/features.md` 与源码注释中作为「电子书译文导出 / 术语表 / 流水线健壮性」
+  的设计参考被提及；`src/bilingual-export.js` 与 `src/host/ebook/epub-write.js` 的
+  实现、样式与文案均为本仓库重写，**不包含其代码或模板**。
