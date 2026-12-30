@@ -375,3 +375,19 @@
   守卫：`scripts/check-host-contract.mjs` 新增 1e 组，拒绝 `inject` 数组里
   `remote. / connection. / uiSession.` 旧点号写法；`test/host-contract.test.mjs`
   同步覆盖 0.4.0 之后的版本不被上界焊死，并断言客户端注入为冒号形式。
+
+- ★ **契约守卫与原生对话测试在 0.4.1 桌面端树上假红 —— 桌面端 asar 裁掉了 `.d.ts`**（2026-12-29）。
+  现象：以解包的桌面端 `0.4.1-alpha.1` 宿主树跑 `check-host-contract.mjs --strict`，`main` /
+  `sidebar.panellist` / `conversation.session` / `conversation.content` 四个真实存在的插槽被报
+  「既不在宿主 SlotMap 声明里」；`test/native-conversation-contract.test.mjs` 的
+  「宿主契约里仍是必填」直接 `ENOENT`。
+  根因：0.4.1 桌面端 `app.asar` 的包只有 `lib/*.js` / `src/` / `locale`，`.d.ts` 数量为 0；
+  而守卫只扫 `lib/types/client/**` 下的 `.d.ts`，测试只读 `lib/types/client/contract/slots.d.ts`
+  （都是 0.4.0 CLI 安装树的形态）。插槽判据本身没错，错在语料来源只剩一条路。
+  修法：新增 `scripts/host-contract-corpus.mjs`，守卫与原生对话契约测试共用它 ——
+  `.d.ts` 语料非空时仍只读 `.d.ts`；整棵语料为空（桌面端形态）时整体回退读各包
+  `src/client/**/*.ts(x)`。回退粒度是整棵树而不是逐包，否则同一个插槽的答案会取决于
+  哪几个包恰好带了类型声明。守卫 OK 文案注明语料来源，避免「回退成功」被读成原判据生效。
+  守卫用例：`test/contract-guard.test.mjs` 新增两条 —— 无 `.d.ts` 的桌面端形态假宿主树必须
+  0 ERROR，且把 `src/client/contract/slots.ts` 的 `sidebar.panellist` 改名后仍须判红；
+  `test/host-contract-corpus.test.mjs` 7 条钉 `.d.ts` 优先、整体回退、`.tsx` 与空树。

@@ -9,7 +9,8 @@
  *    `ctx.slots.inject` 只是永远等不到那个声明，贡献**无声消失**。
  *    ⇒ 判据不是字符串 grep（`main` 这种通用词在哪都能命中，等于没有牙），
  *      而是宿主安装树里 `interface SlotMap` / `interface SlotFactoryMap` 的
- *      声明正文 —— 那是宿主自己的权威口径。
+ *      声明正文 —— 那是宿主自己的权威口径。桌面端 0.4.1 的 asar 裁掉了 `.d.ts`，
+ *      语料为空时回退读各包的 `src/client/**\/*.ts(x)`，见 `host-contract-corpus.mjs`。
  *
  * 2. 宿主 DOM 锚点。选择器写错一个字，CSS 规则**静默不生效**，界面看起来
  *    只是「没调好」。⇒ 每个宿主锚点都必须能在某个宿主客户端产物里找到。
@@ -39,10 +40,11 @@
  * `--strict` 下跳过项也算失败。
  */
 
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { collectHostSlots, listFiles } from './host-contract-corpus.mjs';
 import { stripComments } from './strip-comments.mjs';
 
 const pluginRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -224,28 +226,6 @@ const EXPECTED_ENGINES = '>=0.4.0-alpha.1';
 // 工具
 // ---------------------------------------------------------------------------
 
-function listFiles(dir, predicate) {
-  const out = [];
-  const walk = (current) => {
-    let entries;
-    try {
-      entries = readdirSync(current, { withFileTypes: true });
-    } catch {
-      return; // 不可读的目录直接跳过，不要因为一个权限问题整条检查挂掉
-    }
-    for (const entry of entries) {
-      const full = join(current, entry.name);
-      // ★ 必须用 `withFileTypes` 而不是 `statSync(full)`：宿主树有 2000+ 个
-      //   `.d.ts`，逐文件 stat 会让每次调用都多一次系统调用 —— 实测这会把整条
-      //   检查从「不到 1 秒」拖到「一分钟」。readdir 一次就带回类型。
-      if (entry.isDirectory()) walk(full);
-      else if (predicate(full)) out.push(full);
-    }
-  };
-  if (existsSync(dir)) walk(dir);
-  return out;
-}
-
 /** 转义正则元字符。 */
 function escapeRegExp(text) {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -263,23 +243,6 @@ function escapeRegExp(text) {
  */
 function hasToken(haystack, token) {
   return new RegExp(`(?<![a-z0-9-])${escapeRegExp(token)}(?![a-z0-9-])`, 'i').test(haystack);
-}
-
-/** 花括号配对取出 `interface <header>` 的正文。 */
-function interfaceBody(text, header) {
-  const at = text.indexOf(header);
-  if (at === -1) return undefined;
-  const open = text.indexOf('{', at);
-  if (open === -1) return undefined;
-  let depth = 0;
-  for (let i = open; i < text.length; i += 1) {
-    if (text[i] === '{') depth += 1;
-    else if (text[i] === '}') {
-      depth -= 1;
-      if (depth === 0) return text.slice(open + 1, i);
-    }
-  }
-  return undefined;
 }
 
 /** 定位宿主安装树（`@deepseek-ai/dsh`）。 */
@@ -314,37 +277,21 @@ const clientSource = clientFiles.map((file) => stripComments(readFileSync(file, 
 // ---------------------------------------------------------------------------
 
 const installRoot = resolveInstallRoot();
-/**
- * 语料收窄：插槽声明只出现在客户端契约目录 `lib/types/client/**` 下（实测：
- * `main` 在 dsh-client-ui-layout、`sidebar.panellist` 在 dsh-client-ui-sidebar、
- * `conversation.*` 在 dsh-client-ui-conversation，都在这一层）。宿主树有 2000+
- * 个 `.d.ts`，为了找 ~60 个契约文件而全读一遍纯属浪费。
- * 过滤器若收得太窄，「用到的插槽名必须找得到」那条检查会立刻判红 —— 不会静默放行。
- */
-const CLIENT_CONTRACT_DIR = /[\\/]lib[\\/]types[\\/]client[\\/]/;
 /** 客户端产物：`<pkg>/lib/client.js` 才是宿主真正加载的那一份。 */
 const CLIENT_BUNDLE = /[\\/]lib[\\/]client\.js$/;
-const hostDtsFiles = installRoot
-  ? listFiles(join(installRoot, 'node_modules', '@deepseek-ai'), (file) => file.endsWith('.d.ts') && CLIENT_CONTRACT_DIR.test(file))
-  : [];
 
-const hostSlots = new Map();
-for (const file of hostDtsFiles) {
-  const text = readFileSync(file, 'utf8');
-  for (const header of ['interface SlotMap', 'interface SlotFactoryMap']) {
-    let from = 0;
-    for (;;) {
-      const at = text.indexOf(header, from);
-      if (at === -1) break;
-      from = at + header.length;
-      const body = interfaceBody(text.slice(at), header);
-      if (!body) continue;
-      for (const match of body.matchAll(/^\s{4,8}'([\w.\-]+)'\??:/gm)) {
-        if (!hostSlots.has(match[1])) hostSlots.set(match[1], file);
-      }
-    }
-  }
-}
+/**
+ * 插槽声明语料由 `host-contract-corpus.mjs` 定位：优先 `lib/types/client/**\/*.d.ts`，
+ * 整棵语料为空时整体回退 `src/client/**\/*.ts(x)`。
+ *
+ * ★ 2026-12-29 实测：0.4.1 桌面端 `app.asar` 裁掉了全部 `.d.ts`（数为 0），只留 `src/`。
+ *   只认 `.d.ts` 会把 4 个真实存在的插槽报成「宿主未声明」—— 假红，而不是插槽没了。
+ *   判据与 `test/native-conversation-contract.test.mjs` 共用同一个模块，理由见该模块头注释。
+ */
+const slotCorpus = installRoot
+  ? collectHostSlots(installRoot)
+  : { slots: new Map(), source: 'none', files: [] };
+const hostSlots = slotCorpus.slots;
 
 // 客户端用到的插槽名（注册目标、注入目标、渲染目标）
 const usedSlots = new Map();
@@ -394,7 +341,10 @@ if (!installRoot) {
   }
 
   if (errors.length === 0) {
-    pass(`插槽契约：用到 ${usedSlots.size} 个插槽名，全部有权威归属（宿主声明 ${hostSlots.size} 个）`);
+    const corpusNote = slotCorpus.source === 'src'
+      ? `；桌面端无 .d.ts，回退读 src/client 语料（${slotCorpus.files.length} 个文件）`
+      : '';
+    pass(`插槽契约：用到 ${usedSlots.size} 个插槽名，全部有权威归属（宿主声明 ${hostSlots.size} 个${corpusNote}）`);
   }
 }
 
