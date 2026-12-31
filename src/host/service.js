@@ -21,6 +21,7 @@ import { firstImageUrl, htmlToText, sanitizeHtml } from './sanitize.js';
 import { articleAudioUrl } from '../media.js';
 import { openAudioStream } from './audio-proxy.js';
 import {
+  ASR_ENGINE,
   ASR_MODELS,
   AsrError,
   DEFAULT_MODEL_ID,
@@ -122,7 +123,7 @@ import {
 import { listFilePath, pruneListsIndex, readListsIndex, removeListFile, writeListFile, writeListsIndex } from './book-lists.js';
 import {
   CACHE_LIMITS, clearRecomputable, enforceDigestBudget, formatBytes, measureBackups,
-  measureDigestCache, pathBytes, pruneBackups,
+  measureDigestCache, pathBytes, pruneAsrScratch, pruneBackups,
 } from './cache-budget.js';
 import { fetchGuardedText, fetchPage, fetchTranscriptText } from './page-fetch.js';
 import { TranscriptError, parseTranscript } from './transcript-parse.js';
@@ -162,6 +163,28 @@ const SEARCH_TEXT_CACHE_MAX_CHARS = 24_000_000;
 const SEARCH_WARM_BATCH = 12;
 const DIGEST_PER_CHANNEL_MAX = 30;
 const DIGEST_CHANNELS_MAX = 20;
+/**
+ * 电子书整本解析结果的内存 LRU 上限（0.97.0）。
+ *
+ * ★ 为什么是「本数」而不是字节数：一本解析后的块模型通常几 MB（大合集几十 MB），
+ *   按本数封顶（4 本）已经把内存钉在「最坏约一百多 MB」量级；再精细的字节预算
+ *   需要在每次命中时重新量体积，而这里要避免的只是「每开一次书都读盘 + JSON.parse」。
+ * ★ 只缓存**成功的**解析结果：失败（损坏文件 / 网盘失效）不占坑，下次还会重试。
+ */
+const EBOOK_MEMO_LIMIT = 4;
+
+/**
+ * 把一份解析结果放进内存 LRU，并淘汰最久没用的那本。
+ *
+ * ★ 用 `Map` 的插入顺序当 LRU：命中时先 `delete` 再 `set`，它就是「最近刚用过」。
+ * ★ 键是 `bookId`、版本判据（体积 + mtime）存在值里：同一本书换了文件时，旧版本
+ *   直接被新版本顶掉，不需要另开一套清理。
+ */
+function memoizeEbook(memo, bookId, size, mtimeMs, ebook) {
+  memo.delete(bookId);
+  memo.set(bookId, { size, mtimeMs, ebook });
+  while (memo.size > EBOOK_MEMO_LIMIT) memo.delete(memo.keys().next().value);
+}
 /**
  * `book_chapter` 一次最多回多少字的**原文**。
  *
@@ -530,6 +553,16 @@ export class RssService {
     /** 并发解析去重：同一本书连点两次不该同时跑两遍 ZIP/LZ77。 */
     this.ebookPending = new Map();
     /**
+     * 整本解析结果的内存 LRU（0.97.0）：键是书 id，值是 `{ size, mtimeMs, ebook }`。
+     *
+     * ★ 为什么磁盘缓存（`ebooks/<id>.json`）之外还要内存一层：每次 `ebookOf` 都要
+     *   `readFile` 一整份几 MB 的 JSON 再 `JSON.parse`（实测一本 1 MB 的书约 15–30 ms），
+     *   而「翻开一节 / 翻页预取 / 划线重定位 / 生成解读」都会反复调它。
+     * ★ 为什么按 4 本封顶（`EBOOK_MEMO_LIMIT`）：整本解析结果是几 MB 到几十 MB 的对象，
+     *   不封顶就是慢性内存增长；4 本足够覆盖「当前读的 + 旁边几本翻过一下的」。
+     */
+    this.ebookMemo = new Map();
+    /**
      * 电子书**对照译文**的磁盘层（`ebook-translations/`）。
      *
      * ★ 与 `ebooks/`（解析缓存）分目录：那份随时可以扔掉重算，而译文是花过钱的
@@ -886,29 +919,39 @@ export class RssService {
       log(`[缓存] 解读缓存 ${formatBytes(result.total)} 仍超过上限 ${formatBytes(result.limit)}`
         + '（剩下的都是已生成的解读，不自动删）');
     }
-    return result;
+    // 语音识别的卫生（0.97.0）：旧版本引擎目录 + 超过 24 小时还没续上的临时音频。
+    // ★ 当前版本的引擎与 `models/` 不碰 —— 那是要重新下十分钟的已下载件。
+    const asr = await pruneAsrScratch({
+      asrRoot: joinPath(pluginDataDir(), 'asr'),
+      keepEngineVersion: ASR_ENGINE.version,
+      log,
+    });
+    return { ...result, asrRemoved: asr.removed, asrFreed: asr.freed };
   }
 
   /**
    * `GET /cache`：设置页那张「存储」卡的数据。
    *
-   * ★ 三类分开报，而不是只报一个总数：用户要知道「该清哪个」。
+   * ★ 四类分开报（0.97.0 多了语音识别），而不是只报一个总数：用户要知道「该清哪个」。
    *   网盘块缓存有自己 1 GiB 的上限 + 整本淘汰，通常不需要人管；备份文件是纯垃圾；
-   *   解读缓存才是需要判断的那一类。
+   *   解读缓存才是需要判断的那一类；语音识别目录（引擎 + 模型 + 临时残留）是一次性
+   *   下载的大件，自动清理只碰旧版本引擎与超期临时文件，**不碰模型**。
    */
   async cacheUsage() {
     const digestsDir = this.digestStore.digestsDir;
     const digests = await measureDigestCache({ digestsDir });
     const panBytes = await pathBytes(panCacheDir());
     const backups = await measureBackups({ dataDir: pluginDataDir() });
+    const asrBytes = await pathBytes(joinPath(pluginDataDir(), 'asr'));
     const limit = CACHE_LIMITS.digestBytes;
-    const total = digests.total + panBytes + backups.bytes;
+    const total = digests.total + panBytes + backups.bytes + asrBytes;
     return {
       limit,
       limitText: formatBytes(limit),
       digests: { bytes: digests.total, text: formatBytes(digests.total), books: digests.books.length },
       panCache: { bytes: panBytes, text: formatBytes(panBytes), limit: DEFAULT_CACHE_MAX_BYTES },
       backups: { bytes: backups.bytes, text: formatBytes(backups.bytes), count: backups.count + backups.orphans },
+      asr: { bytes: asrBytes, text: formatBytes(asrBytes) },
       total,
       totalText: formatBytes(total),
       over: digests.total > limit,
@@ -918,8 +961,9 @@ export class RssService {
   /**
    * `POST /cache/clean`：用户点了「清理」。
    *
-   * ★ 只清**可重算的**：备份文件 + 抽出的正文 / pages.jsonl / ocr.json。
-   *   已生成的解读不删 —— 用户点的是「清理缓存」，不是「删掉我花过钱的解读」。
+   * ★ 只清**可重算的**：备份文件 + 抽出的正文 / pages.jsonl / ocr.json + 语音识别
+   *   超期的临时残留与旧版本引擎（0.97.0）。已生成的解读、当前引擎与模型不删 ——
+   *   用户点的是「清理缓存」，不是「删掉我花过钱的解读 / 让我重下十分钟模型」。
    *   要删解读得走「重新解读」，那里的文案会明确说会重新生成。
    * ★ 网盘块缓存也不动：它自己有 1 GiB 上限 + 整本淘汰，删了只会让下次翻页变慢。
    */
@@ -929,13 +973,21 @@ export class RssService {
     const recomputed = await clearRecomputable({ digestsDir, log });
     // 用户主动清理时只留 1 份备份：留 5 份是「自动」的克制，不是「手动」的诉求。
     const backups = await pruneBackups({ dataDir: pluginDataDir(), keep: 1, log });
-    const freed = recomputed.freed + backups.freed;
+    // 语音识别临时残留仍按 24 小时门槛：正在下载 / 正在识别的文件 mtime 一直刷新，
+    // 手动清理也不该把在跑的任务删掉。
+    const asr = await pruneAsrScratch({
+      asrRoot: joinPath(pluginDataDir(), 'asr'),
+      keepEngineVersion: ASR_ENGINE.version,
+      log,
+    });
+    const freed = recomputed.freed + backups.freed + asr.freed;
     log(`[缓存] 清理完成，共腾出 ${formatBytes(freed)}`);
     return {
       freed,
       freedText: formatBytes(freed),
       removedBooks: recomputed.removed.length,
       removedBackups: backups.removed.length,
+      removedAsr: asr.removed,
       usage: await this.cacheUsage(),
     };
   }
@@ -1486,8 +1538,21 @@ export class RssService {
     const fingerprint = await this.ebookFingerprint(book);
     const sizeOnDisk = Number(fingerprint?.size) > 0 ? Number(fingerprint.size) : 0;
     const mtimeMs = Number(fingerprint?.mtimeMs) > 0 ? Number(fingerprint.mtimeMs) : 0;
+    // 磁盘缓存与内存 LRU 用同一把键：`Number(book.size) || 0` 把「书单没写体积」归一成 0
+    // （`cacheIsStale` 对非正数体积本来就不比，这里只是让两边比较口径一致）。
+    const sizeKey = sizeOnDisk > 0 ? sizeOnDisk : (Number(book.size) || 0);
+    const memo = this.ebookMemo.get(book.id);
+    if (memo !== undefined && memo.size === sizeKey && memo.mtimeMs === mtimeMs) {
+      // 命中即刷新 LRU 位次（Map 的插入顺序）。
+      this.ebookMemo.delete(book.id);
+      this.ebookMemo.set(book.id, memo);
+      return memo.ebook;
+    }
     const cached = await this.ebookStore.read(book.id, sizeOnDisk > 0 ? sizeOnDisk : book.size, mtimeMs);
-    if (cached !== null) return cached;
+    if (cached !== null) {
+      memoizeEbook(this.ebookMemo, book.id, sizeKey, mtimeMs, cached);
+      return cached;
+    }
 
     const pending = this.ebookPending.get(book.id);
     if (pending !== undefined) return await pending;
@@ -1510,6 +1575,8 @@ export class RssService {
       await this.ebookStore.write(book.id, size, ebook, mtimeMs).catch((error) => {
         this.ctx.logger.warn(`[书架] 电子书缓存写失败 ${book.id}：${error?.message ?? error}`);
       });
+      // 只在解析成功、块模型完整之后才进内存 LRU（失败不占坑）。
+      memoizeEbook(this.ebookMemo, book.id, sizeKey, mtimeMs, ebook);
       return ebook;
     })().finally(() => { this.ebookPending.delete(book.id); });
 

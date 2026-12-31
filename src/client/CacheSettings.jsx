@@ -103,6 +103,7 @@ export function CacheSettings({ notify = () => {} }) {
         网盘块缓存 {usage.panCache?.text ?? '0 B'}
         {' · '}备份文件 {usage.backups?.text ?? '0 B'}
         {Number(usage.backups?.count) > 0 ? `（${usage.backups.count} 个）` : ''}
+        {' · '}语音识别 {usage.asr?.text ?? '0 B'}
       </p>
       <p className="npr-src-hint">合计 {usage.totalText ?? '0 B'}。超过上限时会自动清掉最早那几本书抽出的正文，已生成的解读保留。</p>
       {over && (
