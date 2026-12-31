@@ -535,7 +535,7 @@ Google 字幕翻译不通会自动落到模型，不影响使用。
 ```bash
 npm install
 npm run build     # lib/ 与 vendor/editor/ 不入库，发布前现建
-npm test          # 199 个测试文件
+npm test          # 215 个测试文件
 npm run verify    # 默认 10 项门禁
 ```
 

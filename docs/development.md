@@ -7,7 +7,7 @@
 ```bash
 npm install
 npm run build      # 产出 lib/index.js（host 半区）+ lib/client.js（client 半区）
-npm test           # 199 个测试文件 / 4424 条用例，node --test（含一次真构建 + 一次真执行客户端产物 + 一次真渲染组件）
+npm test           # 215 个测试文件 / 4762 条用例，node --test（含一次真构建 + 一次真执行客户端产物 + 一次真渲染组件）
 npm run contract   # 与 DSH 宿主的契约守卫，0 ERROR 才算过
 npm run check      # build + test + contract（走汇总器，不再 `&&` 短路）
 npm run verify     # 10 项门禁**全跑 + 汇总**：上面三项 + 类名 / 对比度 / 菜单禁用态 /
