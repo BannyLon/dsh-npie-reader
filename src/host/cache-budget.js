@@ -28,7 +28,7 @@
  *    「已用 / 上限」可看 —— 否则用户永远不知道自己少了一本书的正文。
  */
 
-import { readdir, rm, stat } from 'node:fs/promises';
+import { readdir, rm, rmdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 
 /**
@@ -54,6 +54,15 @@ export const CACHE_LIMITS = Object.freeze({
   dailyBackupCount: 14,
   /** 孤立的 `data.json.<pid>.tmp` 超过这个年龄就当垃圾（正常写入只活几毫秒）。 */
   orphanTmpMs: 60 * 60 * 1000,
+  /**
+   * `asr/tmp/` 里的残留（取音频的 `.src` / `.src.part`、解码的 `.wav`、切片目录）
+   * 超过这个年龄就当垃圾（0.97.0）。
+   *
+   * ★ 不是「任务一结束就删」：取消或失败的识别**故意留着** `.src` / `.part`，
+   *   下次点「再试一次」接着解码 / 续传（见 service.js 的 fetchEpisodeAudio）。
+   *   但超过一天还没续上的，再留着只有 156 MB/集的占地方。
+   */
+  asrTmpMs: 24 * 60 * 60 * 1000,
 });
 
 /** 超限时可以删的（都能从书上重算）。顺序无关，按目录逐个算体积。 */
@@ -385,4 +394,78 @@ export async function pruneBackups({
     log(`[缓存] 清掉 ${removed.length} 个备份/残留文件，腾出 ${formatBytes(freed)}`);
   }
   return { freed, removed, kept: Math.min(backups.length, keep) };
+}
+
+/**
+ * 递归删掉 `dir` 里超过 `maxAgeMs` 的文件，并收走因此变空的子目录。
+ *
+ * ★ 按**年龄**判而不是按「有没有人在用」：正在写入的文件 mtime 一直在刷新，
+ *   24 小时的门槛不会碰到在跑的识别；而「刚取消、打算续传」的残留也还在门槛内。
+ */
+async function sweepStaleFiles(dir, { maxAgeMs, now }) {
+  let removed = 0;
+  let freed = 0;
+  for (const name of await readdir(dir).catch(() => [])) {
+    const full = join(dir, name);
+    const info = await stat(full).catch(() => null);
+    if (info === null) continue;
+    if (info.isDirectory()) {
+      const sub = await sweepStaleFiles(full, { maxAgeMs, now });
+      removed += sub.removed;
+      freed += sub.freed;
+      // 子目录清空后收走空壳；还有新文件在写时 rmdir 会失败，按设计保留。
+      await rmdir(full).catch(() => {});
+      continue;
+    }
+    if (!info.isFile()) continue;
+    if (now - info.mtimeMs <= maxAgeMs) continue;
+    await rm(full, { force: true }).catch(() => {});
+    removed += 1;
+    freed += info.size;
+  }
+  return { removed, freed };
+}
+
+/**
+ * 收拾 `asr/` 目录：旧版本引擎 + 超期的临时文件（0.97.0）。
+ *
+ * ★ 为什么只删旧引擎目录、不删当前版本与 `models/`：模型是 181 MB、引擎几十 MB
+ *   的已下载件，删了要重新下十分钟；旧版本目录是 `ASR_ENGINE.version` 升级后
+ *   留下的死重量，没有任何代码会再读它。
+ * ★ 为什么 `keepEngineVersion` 为空时一个引擎都不删：不知道当前用哪版时，宁可留下
+ *   也不能删掉正在用的那个。
+ * ★ 只碰 `asr/tmp/` 与 `asr/crispasr-*` 两类：前者是纯临时产物（可重下 / 重解码），
+ *   后者版本号对不上就是废的。`models/` 与 `asr/` 下别的一概不动。
+ */
+export async function pruneAsrScratch({
+  asrRoot, keepEngineVersion = '', maxAgeMs = CACHE_LIMITS.asrTmpMs, now = Date.now(), log = () => {},
+} = {}) {
+  if (typeof asrRoot !== 'string' || asrRoot === '') throw new TypeError('cache-budget: 需要 asrRoot');
+  const keepEngine = String(keepEngineVersion ?? '').trim();
+  let removed = 0;
+  let freed = 0;
+
+  for (const name of await readdir(asrRoot).catch(() => [])) {
+    const full = join(asrRoot, name);
+    if (name.startsWith('crispasr-')) {
+      if (keepEngine === '' || name === `crispasr-${keepEngine}`) continue;
+      const info = await stat(full).catch(() => null);
+      if (info === null || !info.isDirectory()) continue;
+      const bytes = await pathBytes(full);
+      await rm(full, { recursive: true, force: true }).catch(() => {});
+      removed += 1;
+      freed += bytes;
+      log(`[缓存] 清掉旧版语音识别引擎 ${name}（腾出 ${formatBytes(bytes)}）`);
+      continue;
+    }
+    if (name === 'tmp') {
+      const swept = await sweepStaleFiles(full, { maxAgeMs: Number(maxAgeMs) || 0, now });
+      removed += swept.removed;
+      freed += swept.freed;
+      if (swept.removed > 0) {
+        log(`[缓存] 清掉 ${swept.removed} 个语音识别临时残留，腾出 ${formatBytes(swept.freed)}`);
+      }
+    }
+  }
+  return { removed, freed };
 }
