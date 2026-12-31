@@ -23,6 +23,13 @@
  *     已全部生成时降为描边（那时更该看的是每一行的「重新生成」）；
  *   - 长说明收进 `<details>`，卡片里只留一句必须看见的；用户反馈「看不清语音识别」
  *     的存储卡在 `CacheSettings.jsx` 里改成了逐项清单。
+ * ★ 2026-12-31 用户反馈二次调整：
+ *   - 第一步里「本地目录」与「百度网盘」是**两个独立书源**（可只配一个、也可两个都配），
+ *     原来两条小节挤在一张卡里，中间只隔一根发丝线，看不出是两件事 ——
+ *     现在各自成为一张 `.npr-src-source` 卡片（图标 + 标题 + 副标题 + 状态胶囊），
+ *     步骤标题下再加一句说明；
+ *   - 第二步每一行的「生成 / 重新生成」原来是无框灰字（`.npr-src-mini`），读起来像元信息；
+ *     现在改用带刷新图标的描边按钮 `.npr-src-btn`，未生成的才是实心主色。
  */
 
 import { useCallback, useEffect, useState } from 'react';
@@ -298,10 +305,22 @@ export function BookSources({ settings, onSettingChange, libraryState, libraryBu
 
     {/* ══ 第一步：电子书源 ══════════════════════════════════════════ */}
     <Step n={1} title="电子书源" meta={sources.length === 0 ? '还没配' : `${sources.length} 个目录`}>
-      <div className="npr-settings-card npr-src-card">
+      {/* ★ 两个书源是并列可选项，不是「主 + 次」：先把这句话说出来，再各自成卡。 */}
+      <p className="npr-src-step-note">本地目录与百度网盘是两个独立的书源：只配一个、或两个都配，都行。</p>
+      <div className="npr-src-sources">
 
-        <div className="npr-src-block">
-          <p className="npr-src-sub">本地目录</p>
+        <section className="npr-settings-card npr-src-source">
+          <div className="npr-src-source-head">
+            <span className="npr-src-source-icon" aria-hidden="true"><Icon name="monitor" size={16} /></span>
+            <span className="npr-src-source-title">
+              <h5>本地目录</h5>
+              <span className="npr-src-source-sub">这台电脑上的文件夹</span>
+            </span>
+            <span className={`npr-src-chip ${localSources.length > 0 ? 'is-ok' : 'is-todo'}`}>
+              {localSources.length > 0 ? `已配 ${localSources.length} 个目录` : '还没配'}
+            </span>
+          </div>
+          <div className="npr-src-block">
           {localSources.length > 0 && <ul className="npr-src-rows">{localSources.map(dirRow)}</ul>}
           {localSources.length === 0 && <p className="npr-src-empty">电子书在这台机器上，就加一个指向它的目录。</p>}
           <div className="npr-src-add">
@@ -316,17 +335,22 @@ export function BookSources({ settings, onSettingChange, libraryState, libraryBu
           <p className="npr-src-hint">
             支持绝对路径与 <code>~</code>；隐藏目录、符号链接会跳过，最多 8 层 / 20000 本。
           </p>
-        </div>
+          </div>
+        </section>
 
-        <div className="npr-src-sep" />
-
-        <div className="npr-src-block">
-          <div className="npr-src-subhead">
-            <p className="npr-src-sub">百度网盘</p>
+        <section className="npr-settings-card npr-src-source">
+          <div className="npr-src-source-head">
+            <span className="npr-src-source-icon" aria-hidden="true"><Icon name="globe" size={16} /></span>
+            <span className="npr-src-source-title">
+              <h5>百度网盘</h5>
+              <span className="npr-src-source-sub">网盘里的电子书</span>
+            </span>
             <span className={`npr-src-chip ${summary.tone}`} role="status">{summary.text}</span>
             {pan?.authorized === true && <button type="button" className="npr-src-mini" disabled={!idle}
               onClick={() => void dropAuth()}>解除授权</button>}
           </div>
+
+          <div className="npr-src-block">
 
           {pan !== null && !pan.configured && <>
             <div className="npr-src-guide">
@@ -424,7 +448,8 @@ export function BookSources({ settings, onSettingChange, libraryState, libraryBu
               </>}
             </div>}
           </>}
-        </div>
+          </div>
+        </section>
       </div>
     </Step>
 
@@ -460,9 +485,12 @@ export function BookSources({ settings, onSettingChange, libraryState, libraryBu
               <span className={`npr-src-row-meta${row.generatedAt > 0 ? '' : ' is-todo'}`}>
                 {row.generatedAt > 0 ? `${row.count} 本 · ${whenText(row.generatedAt)}` : '还没生成'}
               </span>
-              <button type="button" className={primaryWhen(row.generatedAt === 0, 'npr-src-mini')} disabled={!idle}
+              {/* ★ 每一行的「生成 / 重新生成」必须是**看得出能点的按钮**：原来是无框灰字，
+                  读起来像「2634 本 · 2026-10-09」后面的元信息（用户反馈看不出每行都能单独生成）。 */}
+              <button type="button" className={primaryWhen(row.generatedAt === 0)} disabled={!idle}
                 onClick={() => void runScan(row.id)}>
-                {busy === `scan:${row.id}` ? '扫描中…' : (row.generatedAt > 0 ? '重新生成' : '生成')}
+                <Icon name="refresh-cw" size={14} />
+                {busy === `scan:${row.id}` ? '扫描中…' : (row.generatedAt > 0 ? '重新生成' : '生成书单')}
               </button>
             </li>;
           })}

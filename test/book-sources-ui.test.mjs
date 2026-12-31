@@ -272,6 +272,42 @@ describe('BookSources：向导不能是死胡同', () => {
   });
 });
 
+describe('电子书源：两个独立书源各自成卡（用户看不出能二选一 / 全选）', () => {
+  const source = readFileSync(join(clientDir, 'BookSources.jsx'), 'utf8');
+  const css = readFileSync(join(clientDir, 'refinements.css'), 'utf8');
+
+  it('★ 第一步明确说明「两个独立书源」，并且本地目录 / 百度网盘各自一张卡', () => {
+    assert.ok(source.includes('两个独立的书源'), '第一步少了「两个独立书源」的说明');
+    const cards = source.match(/npr-settings-card npr-src-source/g) ?? [];
+    assert.ok(cards.length >= 2, `两个书源应各自成卡，实际只有 ${cards.length} 张`);
+    assert.ok(source.includes('<h5>本地目录</h5>'), '本地目录缺少独立的源标题');
+    assert.ok(source.includes('<h5>百度网盘</h5>'), '百度网盘缺少独立的源标题');
+    // 反向对照：两个源不许再共用一张 `.npr-src-card` 只靠 `.npr-src-sep` 分隔。
+    const step1 = source.slice(source.indexOf('第一步：电子书源'), source.indexOf('第二步：生成书单'));
+    assert.equal(step1.includes('npr-src-sep'), false, '第一步又用发丝线把两个源塞回同一张卡了');
+    // 每个源卡头的样式都必须在 CSS 里定义。
+    for (const name of ['npr-src-step-note', 'npr-src-sources', 'npr-src-source', 'npr-src-source-head', 'npr-src-source-title', 'npr-src-source-sub']) {
+      assert.ok(css.includes(`.${name}`), `CSS 缺了 .${name}`);
+    }
+  });
+
+  it('★ 第二步每一行的生成按钮必须是明显的按钮（不是无框灰字）', () => {
+    const step2 = source.slice(source.indexOf('第二步：生成书单'), source.indexOf('第三步：载入到书架'));
+    assert.ok(
+      step2.includes('primaryWhen(row.generatedAt === 0)'),
+      '第二步的每行按钮不再走 .npr-src-btn 的条件主色',
+    );
+    assert.equal(
+      /primaryWhen\(row\.generatedAt === 0,\s*'npr-src-mini'\)/.test(step2),
+      false,
+      '第二步的生成按钮又退回无框的 npr-src-mini 了',
+    );
+    assert.match(step2, /<Icon name="refresh-cw" size=\{14\} \/>/, '生成按钮缺少刷新图标');
+    // 反向对照：唯一还允许用 npr-src-mini 的是第一步的「解除授权」（源卡片标题行里的轻动作）。
+    assert.match(source, /className="npr-src-mini" disabled=\{!idle\}\s+onClick=\{\(\) => void dropAuth\(\)\}/);
+  });
+});
+
 describe('refinements.css：书源面板的样式', () => {
   const css = readFileSync(join(clientDir, 'refinements.css'), 'utf8');
   const source = readFileSync(join(clientDir, 'BookSources.jsx'), 'utf8');

@@ -2030,7 +2030,10 @@
      而 @container 量的是外层面板的宽度（`book-sources-ui.test.mjs` 有断言守着）。
    ★ 主按钮只给「现在该点的那个动作」：空输入框旁边的添加按钮是描边，输入了内容才亮成
      主色；「全部生成」只在真有未生成的书单时是主色；存储卡的清理永远是描边。
-     全部实心 = 没有主次（0.97.0 之前截图里「生成全部」和「清理」就是两个并列的粉块）。 */
+     全部实心 = 没有主次（0.97.0 之前截图里「生成全部」和「清理」就是两个并列的粉块）。
+   ★ 2026-12-31 二次调整：第一步的两个书源各成一张 `.npr-src-source` 卡（并列、可只配
+     一个也可都配）；第二步每行的生成动作改用带图标的 `.npr-src-btn`（原来无框灰字看不
+     出能点），`.npr-src-mini` 只留给标题行的「解除授权」。 */
 .npr-src { display: grid; gap: 22px; }
 
 /* 操作反馈条：放在块的最上面（紧挨着点按钮的位置），不再沉到整页最底下。 */
@@ -2044,16 +2047,27 @@
 .npr-src-step-head h4 { margin: 0; font-size: 14px; font-weight: 600; letter-spacing: -.005em; }
 /* 右上角的计数：让「这一步做到哪儿了」不用点进去看。 */
 .npr-src-step-meta { margin-left: auto; color: var(--npr-muted); font-size: 11.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* 步骤头下的一句说明：第一步要讲清「两个书源是并列可选项」（用户看不出能二选一 / 全选）。 */
+.npr-src-step-note { margin: 0 2px; color: var(--npr-muted); font-size: 11.5px; line-height: 1.6; }
 
 /* 步骤卡：外壳样式来自 `.npr-settings-card`（与设置页其他卡同一套令牌），
    这里只补卡内的网格与间距。 */
 .npr-src-card { display: grid; gap: 14px; align-content: start; }
 .npr-src-block { display: grid; gap: 10px; min-width: 0; }
 
-/* 卡片里的小节标题（本地目录 / 百度网盘 / 外部书单）。 */
+/* ★ 第一步的两个书源各自成卡（0.97.0 用户反馈）：原来躺在一张卡里、中间只隔一条
+   发丝线，看不出「本地目录」与「百度网盘」是两件可分别取舍的事。图标 + 标题 +
+   副标题 + 状态胶囊让每张卡都是完整的来源，卡间 12px 留白表明二者并列。 */
+.npr-src-sources { display: grid; gap: 12px; }
+.npr-src-source { display: grid; gap: 12px; align-content: start; }
+.npr-src-source-head { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding-bottom: 12px; border-bottom: 1px solid var(--npr-set-line-soft); }
+.npr-src-source-icon { flex: none; display: grid; place-items: center; width: 30px; height: 30px; border: 1px solid var(--npr-set-line-soft); border-radius: 9px; background: var(--npr-set-sunken); color: var(--npr-muted); }
+.npr-src-source-title { flex: 1 1 140px; min-width: 0; display: grid; gap: 1px; }
+.npr-src-source-title h5 { margin: 0; color: var(--npr-fg); font-size: 13.5px; font-weight: 600; line-height: 1.35; }
+.npr-src-source-sub { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--npr-muted); font-size: 11.5px; }
+
+/* 卡片里的小节标题（外部书单）。 */
 .npr-src-sub { margin: 0; color: var(--npr-muted); font-size: 11px; font-weight: 600; letter-spacing: .08em; }
-.npr-src-subhead { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.npr-src-subhead .npr-src-mini { margin-left: auto; }
 /* 状态胶囊。四态而不是「已连接 / 未连接」：每种要用户做的事都不一样。
    「还没配」是待办、不是故障 —— 两者同色会让用户以为插件坏了，去修一个没坏的东西。 */
 .npr-src-chip { padding: 2px 8px; border-radius: 999px; background: var(--npr-set-sunken); color: var(--npr-muted); font-size: 11px; line-height: 1.6; }
@@ -2088,15 +2102,14 @@ button.npr-src-row-name.is-editable:hover { color: var(--npr-accent-strong); }
 .npr-src-row-meta.is-todo { color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 62%, var(--npr-fg)); }
 .npr-src-row .npr-icon { flex: 0 0 auto; }
 
-/* 行内小按钮（生成 / 重新生成 / 解除授权）：比正文按钮轻一档。
-   平时无框（只留文字与 hover 底），免得每一行都挂一颗描边盒子；
-   未生成的「生成」用 `.is-primary` 给一圈浅品牌色，指出该点哪里。 */
+/* 标题行里的小按钮（目前只有「解除授权」）：比正文按钮轻一档。平时无框（只留文字与
+   hover 底），免得源卡片标题行里多一颗描边盒子。
+   ★ 生成 / 重新生成不走这里（0.97.0 用户反馈看不出能点）：它们是每一行的主操作，
+     改用带图标的描边 `.npr-src-btn`；未生成时才是实心主色。 */
 .npr-src-mini { flex: none; height: 28px; padding: 0 9px; border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--npr-muted); font: inherit; font-size: 11.5px; font-weight: 500; white-space: nowrap; cursor: pointer; transition: background-color .12s ease, color .12s ease, border-color .12s ease; }
 .npr-src-mini:hover:not(:disabled) { background: var(--npr-hover); color: var(--npr-fg); }
 .npr-src-mini:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--npr-set-ring-btn); }
 .npr-src-mini:disabled { opacity: .5; cursor: default; }
-.npr-src-mini.is-primary { border-color: color-mix(in srgb, var(--npr-accent) 38%, var(--npr-bg)); background: color-mix(in srgb, var(--npr-accent) 8%, var(--npr-bg)); color: var(--npr-accent-strong); }
-.npr-src-mini.is-primary:hover:not(:disabled) { background: color-mix(in srgb, var(--npr-accent) 15%, var(--npr-bg)); color: var(--npr-accent-strong); }
 
 /* 空状态：虚线框 = 「这里还没东西」，比一行灰字更像一个待填的槽。 */
 .npr-src-empty { margin: 0; padding: 12px 14px; border: 1px dashed var(--npr-set-line); border-radius: var(--npr-set-radius); color: var(--npr-muted); font-size: 12px; line-height: 1.6; }

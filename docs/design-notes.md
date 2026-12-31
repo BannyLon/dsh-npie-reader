@@ -29,6 +29,14 @@
   await 再 onChange、ReaderPage 走 switchMode）、`test/book-sources-ui.test.mjs`
   （原有语义断言 + `npr-src` 类名与条件块断言）、`test/diary-ui.test.mjs`
   （writeReflection 先记意图再切视图，兼容 switchMode）、`scripts/check-classes.mjs`。
+  同日二次调整（用户反馈）：① 第一步的「本地目录」与「百度网盘」是两个独立书源、
+  可只配一个也可都配，原来同在一张卡里只用一条发丝线分隔，看不出是两件事 ——
+  改为各自一张 `.npr-src-source` 卡片（图标 + 标题 + 副标题 + 状态胶囊），步骤标题下
+  加一句「本地目录与百度网盘是两个独立的书源：只配一个、或两个都配，都行」；
+  ② 第二步每行的「生成 / 重新生成」原来是无框灰字 `.npr-src-mini`，读起来像元信息 ——
+  改为带 `refresh-cw` 图标的描边 `.npr-src-btn`（未生成时实心主色，文案「生成书单」），
+  `.npr-src-mini` 只留给标题行的「解除授权」。守卫见 `test/book-sources-ui.test.mjs`
+  的「电子书源：两个独立书源各自成卡」「第二步每一行的生成按钮必须是明显的按钮」。
 
 - ★ **听书高亮跑到声音前面 / 设置里换了声音继续播旧音色**（0.94.0）。
   现象：用户反馈（2026-12-29）电子书「听本节」的本机语音高亮比声音快；随后设置页把
