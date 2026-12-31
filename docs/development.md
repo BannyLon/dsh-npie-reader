@@ -556,7 +556,7 @@ cleanup 在 React 提交阶段同步抛 `TypeError`，被 Error Boundary 接住�
   「修饰键一律不认」这条规则（它挡的是「按 ⌘C 复制被当成命令 C」）。
 - **伴读上下文与文章伴读写同一个落点**（`companionContexts[sessionId]`）⇒ 宿主那条
   `systemPrompt` 注入通道**一个字都没改**。`setBookContext` 只 `touch()`（500 ms 去抖）
-  **不 `flush()`**：翻页会频繁触发，而 `flush()` 是全量重写整个 `data.json`。
+  **不 `flush()`**：翻页会频繁触发，而每次 `flush()` 都要重写 500 ms 去抖攒下的 `data.json` 状态。
 - **`setBookContext` 的 `page` / `pages` / `text` 刻意不设默认值**。字段名写错时，
   有默认值的实现会把它们兜成 `0` 与空串，模型于是看到「第 0 页，这一页没有文字」
   这样**看起来很确定**的假话。宁可当场抛错。
@@ -600,7 +600,11 @@ cleanup 在 React 提交阶段同步抛 `TypeError`，被 Error Boundary 接住�
 
 ```
 ~/.dsh/storages/dsh-npie-reader/
-├── data.json        订阅、书架进度、译文与改写（本插件唯一的「文档」）
+├── data.json        小状态：设置、已读 / 收藏 / 隐藏、书架进度、订阅 id 顺序
+├── data/            大块分片（0.97.0），只写变动的那一份
+│   ├── feeds/<id 的 sha256 前 32 位>.json   每个订阅一份（meta + entries 正文）
+│   ├── articles/b0..b7.json               文章正文缓存，按 key 哈希分 8 桶
+│   └── ai/b0..b3.json                     AI 译文，按 key 哈希分 4 桶
 ├── lists.json       书单清单：id / 份数 / 生成时间
 ├── lists/           每份书单的书条目，**一条书源 = 一份**
 │   └── <sourceId>.json
@@ -646,13 +650,17 @@ cleanup 在 React 提交阶段同步抛 `TypeError`，被 Error Boundary 接住�
 目录由 `resolveDshHome()` 决定（显式配置 > `$DSH_HOME` > `~/.dsh`），**每次现读环境变量** ——
 改了 `DSH_HOME` 立刻生效，不需要重启进程。
 
-`data.json` 按**原子写**（临时文件 + rename），500 ms 去抖。文档损坏时**拒绝覆盖**并抛错，不会静默重置。
+`data.json` 与 `data/` 分片都按**原子写**（临时文件 + rename），500 ms 去抖，且只写这次变动的那一份
+（点一下已读只写 `data.json`，存一篇正文只写它所在的桶）。状态文件或任一分片损坏时**拒绝覆盖**并抛错，
+不会静默重置（分片缺失 / 损坏报 `ESHARD`）。旧格式首次加载自动迁移，迁移前在同目录留一份
+`data.json.bak-pre-shard-<时间>` 全文备份（回退旧版把它改名回 `data.json` 即可）。
 同一份文件里还放着**书架进度**（`library.states`）与首次导入来源（`library.importedFrom`）。
 ★ 你那份 `ebook-sorter/data/reading.json` 若被指为导入源，插件**只读一次**、**绝不回写** ——
 两个写入者共写同一份文件只会互相覆盖（见「边界与已知限制」）。
 
-★ **电子书正文绝不进 `data.json`**：那份是**全量重写**（一次写整个文档），一本 300 页书的
-正文放进去就是「翻一页重写两兆」。所以抽取产物全部落在 `digests/<bookId>/` 下的独立文件里，
+★ **电子书正文绝不进 `data.json`**：那份只放设置 / 进度一类的小状态（0.97.0 起大块正文搬到
+`data/` 分片、按脏标记只写变动的一份），一本 300 页书的正文放进去就是「翻一页重写几兆」。
+所以抽取产物全部落在 `digests/<bookId>/` 下的独立文件里，
 抽取中间态用 `pages.jsonl`（**追加**写，断电最多丢最后一行）。`bookId` 进路径前先过
 `isBookId()` 白名单，不做「拼一下试试」。删掉 `digests/` 只是丢掉目录与解读，书本身与阅读进度不受影响 ——
 下次点「目录」会重新抽一遍（解读要再点一次「生成」；那一步**花钱**，所以不自动重跑）。
