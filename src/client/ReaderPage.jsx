@@ -50,6 +50,7 @@ import { appendDiaryEntry } from './diary-api.js';
 import { excerptEntry } from './excerpt.js';
 import { dateKey } from '../diary-format.js';
 import { staleNotice } from './source-health.js';
+import { AUTO_REFRESH_INTERVAL_MS, shouldAutoRefresh } from './auto-refresh.js';
 import { AddFeedDialog } from './dialogs.jsx';
 import { groupNamesOf } from './groups.js';
 import { LibraryApp } from './LibraryApp.jsx';
@@ -1001,6 +1002,11 @@ export function ReaderPage({ api, SessionProvider, renderSlot }) {
   /** `refreshing` 的镜像：定时器闭包里读 state 会拿到过期值，防重入必须走 ref。 */
   const refreshingRef = useRef(false);
   /**
+   * 上一次 `refresh()` 开始的时间（毫秒），给自动刷新节流用（0.97.1）。
+   * 0 = 本次会话还没刷过。手动点刷新也会更新它：刚手动刷完再 alt-tab 回来不该再抓一遍。
+   */
+  const lastAutoRefreshRef = useRef(0);
+  /**
    * 「更多操作」里「抓取原文全文」与「重新加载文章」的忙碌态（2026-10-13 用户报）。
    *
    * ★ 为什么要它
@@ -1454,6 +1460,8 @@ export function ReaderPage({ api, SessionProvider, renderSlot }) {
     // 这类提示叠成好几条，也会让同一个源被同时抓两次。
     if (refreshingRef.current) return;
     refreshingRef.current = true;
+    // 记录刷新时刻（含手动）：自动刷新的节流判据看它，避免刚刷完又被 focus 触发一次。
+    lastAutoRefreshRef.current = Date.now();
     setRefreshing(true);
     const outcome = await run(api.refresh(target), { errorPrefix: '刷新失败' });
     setRefreshing(false);
@@ -1474,18 +1482,19 @@ export function ReaderPage({ api, SessionProvider, renderSlot }) {
     await Promise.all([loadChannels(), loadPage(undefined, true)]);
   };
 
-  // 定时自动刷新：面板开着时每 15 分钟拉一次，窗口重新获得焦点时也拉一次。
-  // 在此之前只有四个触发点（首开 / 切频道 / 手点 / 加订阅），用户不动它就永远不更新。
+  // 定时自动刷新：面板开着时每 15 分钟拉一次；窗口重新获得焦点时也拉一次，但
+  // 距上次刷新不足 10 分钟就跳过（0.97.1）—— 之前每次 alt-tab 回来都会全量抓一遍
+  // 所有源，既耗流量又容易撞源站限流。手动点刷新按钮不受这个节流限制。
   // `refresh` 每次渲染都是新函数，所以走 ref 取最新的一份，别把 effect 挂到它上面。
   const refreshRef = useRef(refresh);
   refreshRef.current = refresh;
   useEffect(() => {
-    const AUTO_REFRESH_MS = 15 * 60_000;
     const tick = () => {
-      if (document.hidden) return;          // 后台标签页不刷，省流量也省源站配额
+      // 后台标签页不刷（hidden），刚刷过不足最小间隔也不刷（见 auto-refresh.js）。
+      if (!shouldAutoRefresh(Date.now(), lastAutoRefreshRef.current, { hidden: document.hidden })) return;
       void refreshRef.current(activeChannelRef.current);
     };
-    const timer = setInterval(tick, AUTO_REFRESH_MS);
+    const timer = setInterval(tick, AUTO_REFRESH_INTERVAL_MS);
     window.addEventListener('focus', tick);
     return () => { clearInterval(timer); window.removeEventListener('focus', tick); };
   }, []);
