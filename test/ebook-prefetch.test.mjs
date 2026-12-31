@@ -393,10 +393,11 @@ describe('接线：宿主 / 路由 / 渲染三层都接上了', () => {
     assert.match(source, /ebookPrefetchStatus: book => this\.ebookPrefetchStatus\(book\)/);
   });
 
-  it('★ translateSectionOf 把 signal / onChunk 与术语 / 邻节上下文透传给模型调用（漏一个，停止/进度就哑了）', () => {
+  it('★ translateSectionOf 把 signal / onChunk / 并发度与术语 / 邻节上下文透传给模型调用（漏一个，停止/进度/并行就哑了）', () => {
     const source = read('src/host/service.js');
-    assert.match(source, /async translateSectionOf\(book, ebook, n, \{ force = false, signal, onChunk \} = \{\}\)/);
-    assert.match(source, /\{ model: this\.aiModel\(\), signal, onChunk, glossary, neighbors \}/);
+    assert.match(source, /async translateSectionOf\(book, ebook, n, \{ force = false, signal, onChunk, concurrency \} = \{\}\)/);
+    assert.match(source, /model: this\.aiModel\(\), signal, onChunk, glossary, neighbors,/);
+    assert.match(source, /concurrency: concurrency \?\? this\.aiConcurrency\(\)/);
   });
 
   it('路由挂了 prefetch 那一条，并且排在 `l10n/:n` 之前', () => {

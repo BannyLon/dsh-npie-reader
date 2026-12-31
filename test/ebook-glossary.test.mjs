@@ -310,13 +310,14 @@ describe('service 层的术语表方法（轻量假 this，不起整个 RssServi
     assert.equal(plan.sections[0].n, 3);
   });
 
-  it('retranslateEbookSections 把节号数组交给整本预翻调度器（forceSections）', async () => {
+  it('retranslateEbookSections 把节号数组与并发度交给整本预翻调度器（forceSections）', async () => {
     let captured = null;
     const self = {
       ebookPrefetch: { start: async (_book, options) => { captured = options; return { state: 'running' }; } },
+      aiConcurrency: () => 2,
     };
     const result = await RssService.prototype.retranslateEbookSections.call(self, { id: 'b1' }, [3, 7]);
-    assert.deepEqual(captured, { forceSections: [3, 7] });
+    assert.deepEqual(captured, { forceSections: [3, 7], concurrency: 2 });
     assert.equal(result.state, 'running');
   });
 

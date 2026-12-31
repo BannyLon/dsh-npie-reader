@@ -86,6 +86,7 @@ import { createOcrRunner } from './ocr.js';
 import { createEbookStore } from './ebook/store.js';
 import { createEbookTranslationStore } from './ebook/translation-store.js';
 import { createPrefetchRunner } from './ebook/prefetch.js';
+import { AI_PARALLEL_CONCURRENCY, runBounded } from './concurrency.js';
 import { glossaryDigest, isSectionRecordFresh, sectionSourceHash } from './ebook/source-hash.js';
 import { createEbookGlossaryStore } from './glossary-store.js';
 import { neighborExcerpts, planGlossaryRetranslation } from '../ebook-glossary.js';
@@ -1608,7 +1609,7 @@ export class RssService {
    * ★ `signal` / `onChunk` 只透传，不在这里解释：前者给「停止」，后者给「这一节
    *   翻到第几批了」。两者的语义都在 `ai.js` 那一侧，这里多写一层判断只会漂移。
    */
-  async translateSectionOf(book, ebook, n, { force = false, signal, onChunk } = {}) {
+  async translateSectionOf(book, ebook, n, { force = false, signal, onChunk, concurrency } = {}) {
     const order = Number(n);
     if (!Number.isInteger(order) || order < 1) {
       const error = new Error(`节号不合法：${n}`);
@@ -1656,7 +1657,12 @@ export class RssService {
       const result = await generateEbookSectionTranslation(
         this.ctx,
         { blocks: section.blocks, title: section.title },
-        { model: this.aiModel(), signal, onChunk, glossary, neighbors },
+        {
+          model: this.aiModel(), signal, onChunk, glossary, neighbors,
+          // ★ 0.97.0：节内分批默认并发 2（设置 `aiParallel` 可关）。
+          //   整本预翻自己已经按节并发时传 1，避免「2 节 × 2 批」把在飞请求翻成 4 个。
+          concurrency: concurrency ?? this.aiConcurrency(),
+        },
       );
       /*
        * 写盘失败不影响这次结果：内存里已经有译文，用户能立刻读。
@@ -1916,7 +1922,8 @@ export class RssService {
   async retranslateEbookSections(book, sections) {
     if (!book || typeof book !== 'object') throw new Error('没有这本书');
     const list = Array.isArray(sections) ? sections : [];
-    return await this.ebookPrefetch.start(book, { forceSections: list });
+    // ★ 0.97.0：整本预翻按节并发（设置 `aiParallel` 可关，默认 2 节同时在飞）。
+    return await this.ebookPrefetch.start(book, { forceSections: list, concurrency: this.aiConcurrency() });
   }
 
   /**
@@ -1928,7 +1935,7 @@ export class RssService {
    */
   async startEbookPrefetch(book) {
     if (!book || typeof book !== 'object') throw new Error('没有这本书');
-    return await this.ebookPrefetch.start(book);
+    return await this.ebookPrefetch.start(book, { concurrency: this.aiConcurrency() });
   }
 
   /** 停止整本预翻。已译的节留在磁盘上，下次接着翻。 */
@@ -4694,6 +4701,8 @@ export class RssService {
         //   多花五倍的钱），改成每批一万 token 上下、单批失败可单独重试。
         ? await generateStructuredTranslation(this.ctx, article, {
           model: this.aiModel(),
+          // ★ 0.97.0：分块默认并发 2（设置 `aiParallel` 可关；撞到 429 会自动退回串行）。
+          concurrency: this.aiConcurrency(),
           /*
            * 只记**一批以上**的进度。单批是绝大多数情况，为它打一条日志纯属噪音；
            * 而「怎么这么慢」只有分批时才会被问，那时这条日志就是唯一的解释。
@@ -4719,6 +4728,19 @@ export class RssService {
    */
   aiModel() {
     return this.store.data.settings.aiModel ?? '';
+  }
+
+  /**
+   * 模型调用同时发几个请求（0.97.0）：设置项 `aiParallel` 打开（默认）⇒ 2，关闭 ⇒ 1。
+   *
+   * ★ 与 `aiModel()` 同一条理由：所有生成入口都从这**一个地方**取值。散落成
+   *   「文章翻译给 2、电子书预翻忘了给」的话，用户关掉并行开关后仍会有一半路径在
+   *   并发，而每一处看起来都对。
+   * ★ 账里没有这一项（旧数据 / 未保存过设置）时按默认**打开**处理：
+   *   `READING_DEFAULTS.aiParallel` 为 true，这里用 `!== false` 与之同源，不另抄一份默认值。
+   */
+  aiConcurrency() {
+    return this.store.data.settings.aiParallel === false ? 1 : AI_PARALLEL_CONCURRENCY;
   }
 
   /**
@@ -4861,7 +4883,19 @@ export class RssService {
 
     /** 每次改状态都顺手把「这一批跑到第几章」写进去（界面靠它画进度条）。 */
     let runDone = 0;
-    const patchChapter = async (n, patch) => {
+    /*
+     * ★ meta 的读改写必须**串行**（0.97.0）：逐章改成并发后，两章同时
+     *   `readMeta → writeMeta` 会互相覆盖对方刚写的 status（最后写完的那份赢），
+     *   而且 digest-store 的临时文件名是 `${path}.${pid}.tmp`，并发写同一路径还会
+     *   撞名。所有 meta 改动排进一条 promise 链，读到的永远是最新一份。
+     */
+    let metaChain = Promise.resolve();
+    const withMeta = (task) => {
+      const next = metaChain.then(task, task);
+      metaChain = next.catch(() => {});
+      return next;
+    };
+    const patchChapter = (n, patch) => withMeta(async () => {
       const current = await this.digestStore.readMeta(bookId);
       if (current === null) return;
       await this.digestStore.writeMeta(bookId, {
@@ -4869,18 +4903,25 @@ export class RssService {
         chapters: (current.chapters ?? []).map(chapter => (chapter.n === n ? { ...chapter, ...patch } : chapter)),
         task: { ...(current.task ?? {}), digestRunDone: runDone, digestRunTotal: targets.length },
       });
-    };
+    });
 
     // 这一次实际用哪个模型：面板带来的优先，否则用设置里的 `digestModel`。
     // 记录用的 `model` 字段保留原取值（`''` 记成 `default`，方便事后看出「当时跟随默认」）。
     const modelValue = typeof model === 'string' ? model : this.digestModel();
     const modelLabel = modelValue || 'default';
 
-    for (const chapter of targets) {
-      if (signal.aborted) break;
+    /*
+     * ★ 0.97.0：逐章从串行改为**有界并发**（默认 2，设置 `aiParallel` 可关）。
+     *   每章是一次独立模型调用，节级并行对解读无效（一章一次调用），这里才是
+     *   提速点。单章失败继续跑完的语义不变（失败章标 failed，其余照常）；撞到
+     *   `RATE_LIMIT` 时把并发降回 1，后面不再并行。
+     */
+    let limit = this.aiConcurrency();
+    await runBounded(targets, async (chapter) => {
+      if (signal.aborted) return;
       const previous = statusOf.get(chapter.n);
       // 显式勾选时不再跳 done/skipped（勾了就是要重做）；没指定时才按旧规则跳。
-      if (only === null && !force && (previous === 'done' || previous === 'skipped')) continue;
+      if (only === null && !force && (previous === 'done' || previous === 'skipped')) return;
 
       const text = await this.digestStore.readChapterText(bookId, chapter.n);
       const chars = typeof text === 'string' ? text.trim().length : 0;
@@ -4891,7 +4932,7 @@ export class RssService {
           error: '',
           reason: `正文只有 ${chars} 字，不值得调模型`,
         });
-        continue;
+        return;
       }
 
       await patchChapter(chapter.n, { status: 'running', error: '' });
@@ -4917,12 +4958,13 @@ export class RssService {
       } catch (error) {
         if (signal.aborted) {
           await patchChapter(chapter.n, { status: 'pending', error: '' });
-          break;
+          return;
         }
+        if (error?.aiFailureCode === 'RATE_LIMIT') limit = 1;
         runDone += 1;
         await patchChapter(chapter.n, { status: 'failed', error: String(error?.message ?? error) });
       }
-    }
+    }, { concurrency: () => limit, signal });
 
     const final = await this.digestStore.readMeta(bookId);
     if (final === null) return;

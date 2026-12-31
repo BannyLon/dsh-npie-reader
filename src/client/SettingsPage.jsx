@@ -266,7 +266,7 @@ export function SettingsPage({ api, onClose, notify, onSubscriptionsChanged, ini
               </div>
               <ReadingControls settings={settings} onChange={change} variant="page" />
             </div>
-            {/* ---- AI 与抓取：合成一张卡、五行 ----
+            {/* ---- AI 与抓取：合成一张卡、六行 ----
                 ★ 原先这里是四张**等重的卡**（AI 补全 / 解读模型 / 自动翻译 / 抓取全文）。
                   四张卡并排时，一个开关和「配一个模型」看起来一样重要，而实际上
                   前三行是同一件事的三个开关（要不要用 AI、用哪个、什么时候自动用）。
@@ -333,6 +333,12 @@ export function SettingsPage({ api, onClose, notify, onSubscriptionsChanged, ini
                 <div className="npr-settings-toggle-row">
                   <div><h4>英文原文自动翻译成中文</h4><p>打开后，打开一篇<strong>英文原文</strong>的文章时直接用 Harness 模型生成中文版本并显示，不需要在伴读框里打字让它翻。中文、日文/韩文原文不动；每篇只在没有中文版本时翻一次，之后走缓存。</p></div>
                   <label className="npr-switch"><input type="checkbox" aria-label="英文原文自动翻译成中文" checked={settings.autoTranslate === true} onChange={event => change({ autoTranslate: event.target.checked })} /><span aria-hidden="true" /></label>
+                </div>
+                {/* ★ 0.97.0：并行请求开关。默认打开（省掉将近一半等待），关掉就是旧的逐个发。
+                    撞到 429 会自动降回逐个发，用户不需要为了限流先关掉这一项。 */}
+                <div className="npr-settings-toggle-row">
+                  <div><h4>翻译与解读同时发两个请求</h4><p>长文分多批、整本预翻、逐章解读时最多同时发出 2 个请求，通常能省掉将近一半等待时间；撞到模型限流会自动退回逐个发送。关掉则始终逐个发送。</p></div>
+                  <label className="npr-switch"><input type="checkbox" aria-label="翻译与解读同时发两个请求" checked={settings.aiParallel !== false} onChange={event => change({ aiParallel: event.target.checked })} /><span aria-hidden="true" /></label>
                 </div>
                 <div className="npr-settings-toggle-row">
                   <div><h4>抓取原文全文</h4><p>订阅源只给摘要时，去原文页抽取正文。关闭后只显示订阅源自己提供的内容。</p></div>
