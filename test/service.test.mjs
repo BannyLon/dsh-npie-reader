@@ -601,6 +601,63 @@ describe('searchArticles', () => {
     assert.equal(hits.length, 1);
     assert.equal(hits[0].matchedIn, 'body');
   });
+
+  it('★ 检索文本缓存（0.97.1）：二次搜索复用同一条派生记录，正文换了自动失效', async () => {
+    const { service } = boot({
+      fetchPlan: [{
+        body: rssDocument({
+          title: 'Feed A',
+          items: [
+            { title: 'Plain title', description: `<p>${'filler '.repeat(50)}cachedphrase 在这里</p>` },
+            { title: 'Other title', description: '<p>nothing relevant</p>' },
+          ],
+        }),
+      }],
+    });
+    await service.ready;
+    await service.addSubscription({ url: 'https://a.example/feed.xml' });
+    const listed = (await service.listEntries({})).entries;
+    const target = listed.find((item) => item.title === 'Plain title');
+    assert.ok(target, '测试夹具应能列出 Plain title');
+
+    const first = await service.searchArticlesDetailed({ query: 'cachedphrase' });
+    assert.equal(first.results.length, 1);
+    assert.equal(first.results[0].matchedIn, 'body');
+    const record = service.searchTextCache.get(target.key);
+    assert.ok(record, '首次搜索应建好派生记录');
+
+    const second = await service.searchArticlesDetailed({ query: 'cachedphrase' });
+    assert.deepEqual(second, first, '命中结果（含摘录与计数）必须与首次完全一致');
+    assert.equal(service.searchTextCache.get(target.key), record, '第二次必须复用同一条记录，不重新转文本');
+
+    // 打开文章会 putArticle 换掉正文缓存 ⇒ 以「原始 HTML 字符串」为判据自动失效。
+    service.store.putArticle({ key: target.key, html: '<p>newterm only</p>', title: target.title });
+    assert.equal((await service.searchArticles({ query: 'cachedphrase' })).length, 0, '旧正文的词不该再命中');
+    const after = await service.searchArticles({ query: 'newterm' });
+    assert.equal(after.length, 1);
+    assert.equal(after[0].matchedIn, 'body');
+    assert.notEqual(service.searchTextCache.get(target.key), record, 'HTML 换了必须重建记录');
+  });
+
+  it('启动后分拍预热检索文本缓存，首次搜索直接复用预热结果', async () => {
+    const { service } = boot({
+      fetchPlan: [{ body: rssDocument({ title: 'Feed A', items: [{ title: 'Warm', description: '<p>warm body text</p>' }] }) }],
+    });
+    await service.ready;
+    await service.addSubscription({ url: 'https://a.example/feed.xml' });
+    const key = (await service.listEntries({})).entries[0].key;
+    // 真实场景里数据在 load 时就到位、ready 的 .then 会自动排预热；测试的订阅是
+    // ready 之后才加的，这里手动补一次，验证的仍是同一段预热逻辑。
+    service.scheduleSearchWarmup();
+    for (let i = 0; i < 50 && !service.searchTextCache.has(key); i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    assert.equal(service.searchTextCache.has(key), true, '预热应把正文派生记录建好');
+    const record = service.searchTextCache.get(key);
+    const detail = await service.searchArticlesDetailed({ query: 'warm' });
+    assert.equal(detail.results.length, 1);
+    assert.equal(service.searchTextCache.get(key), record, '首次搜索直接复用预热结果');
+  });
 });
 
 describe('listEntries 时间窗', () => {
