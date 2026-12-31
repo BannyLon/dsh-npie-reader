@@ -270,6 +270,23 @@ export function resolveEditorRoot() {
 }
 
 /**
+ * 客户端懒加载 chunk 的构建产物目录（0.97.0 拆包）。
+ *
+ * ★ 未打包（源码 / 测试构建）：`here` 是 `src/host` 或 `test/.build`，退两级到仓库根
+ *   再进 `lib/client-chunks`；打包后 `here` 是 `lib`，同级 `client-chunks`。
+ * ★ 以 `library.js` 为标记文件判断 —— 与 `resolveEditorRoot` 找 `editor.mjs` 同一条
+ *   纪律（按标记探测，不猜层级）；缺了返回空串，路由不挂。
+ */
+export function resolveClientChunksRoot() {
+  const here = dirName(fileURLToPath(import.meta.url));
+  const candidates = [joinPath(here, 'client-chunks'), joinPath(here, '..', '..', 'lib', 'client-chunks')];
+  for (const candidate of candidates) {
+    if (existsSync(joinPath(candidate, 'library.js'))) return resolvePath(candidate);
+  }
+  return '';
+}
+
+/**
  * 找本地 OCR 那个 JXA 脚本的绝对路径。
  *
  * ★ 与 `resolvePdfjsRoot` 同一条纪律：**按标记文件探测，不猜层级**。
@@ -631,6 +648,8 @@ export class RssService {
     this.pdfjsRoot = resolvePdfjsRoot();
     /** 日记编辑器（Milkdown）的构建产物目录；空串 = 没打进来，客户端会退回 textarea。 */
     this.editorRoot = resolveEditorRoot();
+    /** 客户端懒加载视图 chunk 目录（0.97.0 拆包）；空串 = 没构建，路由不挂。 */
+    this.clientChunksRoot = resolveClientChunksRoot();
     /**
      * 本地 OCR（扫描页 → 文字）。
      *
@@ -740,6 +759,7 @@ export class RssService {
         openAudio: (url, options) => this.openAudio(url, options),
         vendorRoot: this.pdfjsRoot,
         editorRoot: this.editorRoot,
+        clientChunksRoot: this.clientChunksRoot,
         log: message => ctx.logger.info(message),
       });
       const disposers = routes.map(route => scope.webServer.register(route));

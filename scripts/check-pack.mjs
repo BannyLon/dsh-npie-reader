@@ -275,9 +275,34 @@ async function main() {
 
     // ★ `build.mjs` 只 `mkdirSync(lib)`、**不清理** lib：旧产物会一直留在盘上。
     //   入口没点名的 lib 文件 = 旧构建残留，会被一起发出去（用户永远加载不到它）。
-    const libExtras = packedList.filter((rel) => rel.startsWith('lib/') && !entries.has(rel));
+    // ★ 0.97.0 拆包后 `lib/client-chunks/` 是合法的第二批产物（按需加载的视图 chunk），
+    //   但它的清单要单独核对（下面紧接着一条），不能因此整个前缀免检。
+    const libExtras = packedList.filter((rel) => rel.startsWith('lib/') && !entries.has(rel) && !rel.startsWith('lib/client-chunks/'));
     if (libExtras.length > 0) err(`lib/ 里有入口没点名的产物（旧构建残留会一起发出去）：${sample(libExtras)}`);
-    else ok('lib/ 里只有入口点名的产物');
+    else ok('lib/ 里只有入口点名的产物（外加受控的 client-chunks/）');
+
+    // ---- 6b. 客户端 chunk：包里与盘上逐文件一致 ----------------------------
+    // 拆包后五个视图靠这些文件才能打开；少了任意一个，对应视图点了就永远白屏。
+    const chunksRoot = svc.resolveClientChunksRoot();
+    if (!chunksRoot || chunksRoot !== join(root, 'lib', 'client-chunks')) {
+      err(`resolveClientChunksRoot() 没指到 lib/client-chunks（返回 "${chunksRoot}"）`);
+    } else {
+      const diskChunks = listFiles(chunksRoot, root);
+      const packedChunks = packedList.filter((rel) => rel.startsWith('lib/client-chunks/'));
+      for (const view of ['library', 'papers', 'diary', 'settings', 'discover']) {
+        if (!packed.has(`lib/client-chunks/${view}.js`)) err(`包里缺视图 chunk lib/client-chunks/${view}.js —— 对应视图打不开`);
+      }
+      if (!packedChunks.some((rel) => /^lib\/client-chunks\/shared-[^/]+\.js$/.test(rel))) {
+        err('包里没有 lib/client-chunks/shared-*.js —— 视图 chunk 的共享依赖缺了');
+      }
+      const missingChunks = diskChunks.filter((rel) => !packed.has(rel));
+      const extraChunks = packedChunks.filter((rel) => !diskChunks.includes(rel));
+      if (missingChunks.length > 0) err(`盘上的 chunk 没打进包：${sample(missingChunks)}`);
+      if (extraChunks.length > 0) err(`包里有盘上不存在的 chunk（旧构建残留）：${sample(extraChunks)}`);
+      if (missingChunks.length === 0 && extraChunks.length === 0) {
+        ok(`客户端 chunk 双向一致：${diskChunks.length} 个（5 个视图 + ${diskChunks.length - 5} 个 shared）`);
+      }
+    }
 
     // ---- 7. 不该进包的 -----------------------------------------------------
     const FORBIDDEN = [
@@ -351,10 +376,10 @@ async function main() {
 
     // ---- 9. 目录数据：不打包，但必须已内联进产物 ---------------------------
     // `src/data/*.json` 由 `src/client/Discover.jsx` 静态 import ⇒ esbuild 在构建期
-    // 内联进 `lib/client.js`。把它们再打进包，等于同一份数据发两遍，而且制造一个
+    // 内联进客户端产物（0.97.0 拆包后进的是 `lib/client-chunks/discover.js`，
+    // 不再一定是主包 `lib/client.js`）。把它们再打进包，等于同一份数据发两遍，而且制造一个
     // 假象：用户改包里的 json 就能改目录（实际生效的是内联副本，改了没用）。
-    // ⇒ 两头都要判：**不打包**，且**内容真的在产物里**。后半条让「删掉白名单」这一步
-    //   有据可依，也让「以后改成运行时 fetch」立刻变红。
+    // ⇒ 两头都要判：**不打包**，且**内容真的在产物里**（主包 + 全部 chunk 都找）。
     const discoverSrc = stripComments(readFileSync(join(root, 'src', 'client', 'Discover.jsx'), 'utf8'));
     const dataRefs = [...discoverSrc.matchAll(/from\s+'([^']+\.json)'/g)]
       .map((match) => toPosix(relative(root, join(root, 'src', 'client', match[1]))));
@@ -363,7 +388,9 @@ async function main() {
     else ok(`src/data/ 未打包（${dataRefs.length} 份目录数据由构建期内联）`);
 
     if (dataRefs.length > 0 && packed.has('lib/client.js')) {
-      const packedClient = readFileSync(join(packedRoot, 'lib/client.js'), 'utf8');
+      const packedClient = ['lib/client.js', ...packedList.filter((rel) => rel.startsWith('lib/client-chunks/') && rel.endsWith('.js'))]
+        .map((rel) => readFileSync(join(packedRoot, rel), 'utf8'))
+        .join('\n');
       const stale = [];
       for (const rel of dataRefs) {
         if (!existsSync(join(root, rel))) continue;
@@ -374,7 +401,7 @@ async function main() {
         if (!packedClient.includes(probe)) stale.push(`${rel}（探针 ${probe}）`);
       }
       if (stale.length > 0) err(`目录数据没进产物（改了源数据但产物是旧的？）：${stale.join(' / ')}`);
-      else ok(`内联自证：${dataRefs.length} 份目录数据的首条内容都在包里的 client.js 里`);
+      else ok(`内联自证：${dataRefs.length} 份目录数据的首条内容都在包里的客户端产物里（主包 + chunk）`);
     }
 
     // ---- 汇总 --------------------------------------------------------------

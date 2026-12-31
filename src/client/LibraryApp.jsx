@@ -34,13 +34,16 @@ import { BRAND_TITLE } from './brand.js';
 import { BookCover } from './BookCover.jsx';
 import { BookReader } from './BookReader.jsx';
 import { BookEbook } from './BookEbook.jsx';
-import { SettingsPage } from './SettingsPage.jsx';
+import { lazyView } from './lazy-chunk.js';
 import { ReadingAssistantPanel, ReadingAssistantTrigger } from './ReadingAssistant.jsx';
 import { ViewSwitch } from './ViewSwitch.jsx';
 import { fetchBooks, fetchStates, reloadLibrary, saveBookState } from './library-api.js';
 import { createPageProgress } from './page-progress.js';
 import { SHELF_BATCH, shelfNextCount, shelfRenderCount } from './shelf-window.js';
 import { SIDEBAR_WIDTH, clampSidebarWidth, readSidebarWidth, saveSidebarWidth } from './sidebar-width.js';
+
+/* ★ 0.97.0：设置页是独立 chunk，书架里点开设置时才加载（与 ReaderPage 共用同一份）。 */
+const SettingsPage = lazyView('settings', 'SettingsPage');
 
 /** 侧栏的两个分页，顺序即界面顺序：先看自己挑的书，再回书架挑。 */
 const TABS = [['reading', '阅读'], ['shelf', '书架']];

@@ -2161,10 +2161,10 @@ describe('日记伴读上下文 setDiaryContext', () => {
 });
 
 describe('书架：HTTP 路由真的挂上了', () => {
-  it('注册了六条 prefix 路由，路径取自共用常量', async () => {
+  it('注册了七条 prefix 路由，路径取自共用常量', async () => {
     const { service, state } = boot();
     await service.ready;
-    // ★ 顺序就是源码里的注册顺序：书架 → pdfjs → 编辑器 → 日记 → 朗读 → 论文。
+    // ★ 顺序就是源码里的注册顺序：书架 → pdfjs → 编辑器 → 客户端 chunk → 日记 → 朗读 → 论文。
     //   日记**单独一条前缀**（2026-10-26）：两条通道的风险面不同（书架能读配置过的书源目录，
     //   日记只碰自己的一个子目录），分开之后「日记挂了但书架还在」是可诊断的。
     //   2026-10-27 多了 `/vendor/npie-reader/editor`（0.35 换 Milkdown 编辑器带来的静态资源，
@@ -2173,15 +2173,18 @@ describe('书架：HTTP 路由真的挂上了', () => {
     //   风险面与「读书架」「写日记」都不同，且它必须能单独挂失败）。四条 → 五条。
     //   0.67.0 多了 `/api/dsh-npie-reader/paper`（论文要外抓 arXiv / Crossref，
     //   抓失败、超时、被墙都可能发生 —— 不该让书架的请求跟着 500）。五条 → 六条。
+    //   0.97.0 多了 `/vendor/npie-reader/client-chunks`（客户端按视图拆包后的懒加载
+    //   chunk，与 editor 同一类静态资源，只放行 .js）。六条 → 七条。
     assert.deepEqual(state.webRoutes.map((entry) => entry.route.path), [
       '/api/dsh-npie-reader/library',
       '/vendor/npie-reader/pdfjs',
       '/vendor/npie-reader/editor',
+      '/vendor/npie-reader/client-chunks',
       '/api/dsh-npie-reader/diary',
       '/api/dsh-npie-reader/speech',
       '/api/dsh-npie-reader/paper',
     ]);
-    assert.deepEqual(state.webRoutes.map((entry) => entry.route.kind), ['prefix', 'prefix', 'prefix', 'prefix', 'prefix', 'prefix']);
+    assert.deepEqual(state.webRoutes.map((entry) => entry.route.kind), ['prefix', 'prefix', 'prefix', 'prefix', 'prefix', 'prefix', 'prefix']);
   });
 
   it('★ 论文 PDF 落盘之后就是一个普通 PDF 书条目（阅读器零改动复用的前提）', async () => {
