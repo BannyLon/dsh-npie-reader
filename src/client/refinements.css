@@ -68,6 +68,10 @@
 @keyframes npr-skeleton-enter { from { opacity: 0; } to { opacity: 1; } }
 @keyframes npr-skeleton-shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
 @media (prefers-reduced-motion: reduce) { .npr-article-loading { animation: none; } .npr-skeleton { animation: none; background-image: none; } }
+
+/* 懒加载视图占位（0.97.0 客户端拆包）：视图 chunk 第一次加载期间显示。
+   颜色用 --npr-muted 对 --npr-bg 已在六套配色 × 明暗下过对比度门禁。 */
+.npr-lazy-view { padding: 28px 20px; color: var(--npr-muted); font-size: 13px; }
 .npr-article-load-error { display: grid; justify-items: start; gap: 9px; width: min(100% - 48px, 480px); margin: clamp(60px, 12vh, 140px) auto; color: var(--npr-muted); }
 .npr-article-load-error h2 { margin: 7px 0 0; color: var(--npr-fg); font-size: 19px; }
 .npr-article-load-error p { margin: 0 0 9px; font-size: 13px; }

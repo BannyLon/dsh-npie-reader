@@ -47,7 +47,7 @@ import { appendFileSync, renameSync, statSync } from 'node:fs';
 import { Readable } from 'node:stream';
 import { extname, join, normalize, sep } from 'node:path';
 import { FIND_QUERY_MAX } from '../book-find.js';
-import { BOOKS_PAGE_LIMIT, EDITOR_VENDOR_PREFIX, LIBRARY_API_PREFIX, PDFJS_VENDOR_PREFIX, isBookId, isReadable } from '../library.js';
+import { BOOKS_PAGE_LIMIT, CLIENT_CHUNKS_PREFIX, EDITOR_VENDOR_PREFIX, LIBRARY_API_PREFIX, PDFJS_VENDOR_PREFIX, isBookId, isReadable } from '../library.js';
 import { contentRange, formatRange, mimeForExtension, parseRange, unsatisfiedContentRange } from '../range.js';
 import { MAX_COVER_BYTES, ebookCoverImage } from './book-cover.js';
 import { segmentBook } from './segment.js';
@@ -297,7 +297,7 @@ export function vendorRelativePath(pathname, prefix = PDFJS_VENDOR_PREFIX) {
 export function makeLibraryRoutes(handlers) {
   const {
     listBooks, bookById, readBytes, getStates, setState, reload,
-    vendorRoot, editorRoot = '', log = () => {},
+    vendorRoot, editorRoot = '', clientChunksRoot = '', log = () => {},
     getSources, setSources, setLoadedLists, scanSources,
     panAuth, listPanDirs,
     verifyReadable,
@@ -2103,7 +2103,35 @@ export function makeLibraryRoutes(handlers) {
     }
     : null;
 
-  return editorVendor === null ? [api, staticVendor] : [api, staticVendor, editorVendor];
+  /**
+   * 客户端按需加载的视图 chunk（0.97.0 拆包）。
+   *
+   * ★ 与 editorVendor 同一条路：`isTrustedLocalRequest` 栅栏 + `vendorRelativePath`
+   *   防越界 + `serveVendorFile` 的 MIME / nosniff / no-store，并只放行 `.js`
+   *   （chunk 全是构建出来的 ESM 文件，目录里不该有别的东西）。
+   * ★ `clientChunksRoot` 缺省（测试只给一半 handler，或没构建过 chunk）时不挂路由，
+   *   与前一条同一理由：不制造一条永远 404 的前缀。
+   */
+  const clientChunks = typeof clientChunksRoot === 'string' && clientChunksRoot !== ''
+    ? {
+      kind: 'prefix',
+      path: CLIENT_CHUNKS_PREFIX,
+      handler: async (req, res) => {
+        if (!isTrustedLocalRequest(req)) return forbidden(res);
+        const pathname = new URL(req.url ?? '/', 'http://127.0.0.1').pathname;
+        const relPath = vendorRelativePath(pathname, CLIENT_CHUNKS_PREFIX);
+        if (relPath === undefined || !relPath.endsWith('.js')) {
+          return sendJson(res, 404, { ok: false, error: 'not found' });
+        }
+        return serveVendorFile(res, clientChunksRoot, relPath);
+      },
+    }
+    : null;
+
+  const routes = [api, staticVendor];
+  if (editorVendor !== null) routes.push(editorVendor);
+  if (clientChunks !== null) routes.push(clientChunks);
+  return routes;
 }
 
 /** 让测试与客户端共用一份 Range 拼法。 */

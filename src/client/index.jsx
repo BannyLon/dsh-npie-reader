@@ -9,6 +9,16 @@ import { BRAND_TITLE } from './brand.js';
 import { ReaderIcon } from './ReaderPage.jsx';
 import { ReaderPanel } from './ReaderBoundary.jsx';
 import { createWorkspaceHandler } from './workspace-handler.js';
+// ★ 0.97.0 拆包：懒加载的视图 chunk 由浏览器原生 ESM 装载，不能 `import 'react'`，
+//   所以把宿主 `require` 注入给主包的 React 挂到全局，chunk 构建时用替身转发
+//   （见 `chunk-runtime/*-shim.js`）。必须在任何 `apply()` 之前赋值。
+import * as ReactRuntime from 'react';
+import * as ReactJsxRuntime from 'react/jsx-runtime';
+import * as ReactDOMRuntime from 'react-dom';
+
+globalThis.__dshNpieReaderReact = ReactRuntime;
+globalThis.__dshNpieReaderJsxRuntime = ReactJsxRuntime;
+globalThis.__dshNpieReaderReactDOM = ReactDOMRuntime;
 
 const PLUGIN_ID = 'dsh-npie-reader';
 export const PANEL_ID = 'npie-reader';

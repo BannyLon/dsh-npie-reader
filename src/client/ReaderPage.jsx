@@ -16,7 +16,6 @@ import { Icon } from './icons.jsx';
 import { BRAND_TITLE, SLOGAN_EN, SLOGAN_ZH } from './brand.js';
 import { ChannelPicker, ChannelMark } from './ChannelPicker.jsx';
 import { ReadingAppearance } from './ReadingAppearance.jsx';
-import { SettingsPage } from './SettingsPage.jsx';
 import { resolveReadingVersion, shouldAutoTranslate } from './reading-version.js';
 import { buildContrastHtml, contrastReadable } from './contrast-view.js';
 import { activeIndex, outlineOf, scrollTarget } from './article-outline.js';
@@ -32,7 +31,6 @@ import {
 } from '../speech.js';
 import { createCloudPlayer, fetchCloudAudio } from './speech-engine.js';
 import { articleToMarkdown, downloadText, markdownFileName } from './article-markdown.js';
-import { Discover } from './Discover.jsx';
 import { MediaDock } from './MediaDock.jsx';
 import { TranscriptPanel, nextLang } from './TranscriptPanel.jsx';
 import { EpisodeDigest } from './EpisodeDigest.jsx';
@@ -53,9 +51,6 @@ import { staleNotice } from './source-health.js';
 import { AUTO_REFRESH_INTERVAL_MS, shouldAutoRefresh } from './auto-refresh.js';
 import { AddFeedDialog } from './dialogs.jsx';
 import { groupNamesOf } from './groups.js';
-import { LibraryApp } from './LibraryApp.jsx';
-import { PapersApp } from './PapersApp.jsx';
-import { DiaryApp } from './DiaryApp.jsx';
 import { QuickCapture } from './QuickCapture.jsx';
 import { seedBlock } from './quick-draft.js';
 import { ViewSwitch } from './ViewSwitch.jsx';
@@ -66,6 +61,18 @@ import {
 } from './sidebar-width.js';
 import REFINEMENTS from './refinements.css';
 import { attachMenuDismiss } from './menu-dismiss.js';
+import { lazyView } from './lazy-chunk.js';
+
+/*
+ * ★ 0.97.0 客户端拆包：下面五个视图都是独立 chunk（宿主静态路由托管），第一次切过去
+ *   才 `import()`。主包不再在启动时就解析日记（168 KB）、书架（含 BookReader 103 KB）、
+ *   设置页、以及发现页里的三份目录 JSON（190 KB）。别名保持同名，调用点不用改。
+ */
+const LibraryApp = lazyView('library', 'LibraryApp');
+const PapersApp = lazyView('papers', 'PapersApp');
+const DiaryApp = lazyView('diary', 'DiaryApp');
+const SettingsPage = lazyView('settings', 'SettingsPage');
+const Discover = lazyView('discover', 'Discover');
 
 /**
  * 首帧要恢复的「浏览状态」（筛选 / 搜索词）。

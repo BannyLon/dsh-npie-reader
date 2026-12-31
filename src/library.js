@@ -353,6 +353,14 @@ export function paperRowView(paper, states, options = {}) {
 export const EDITOR_VENDOR_PREFIX = '/vendor/npie-reader/editor';
 
 /**
+ * 客户端按需加载的视图 chunk 前缀（0.97.0 拆包）。
+ *
+ * ★ 与 `EDITOR_VENDOR_PREFIX` 同一条路：宿主按前缀发静态文件，客户端按同一份
+ *   常量拼 URL 原生 `import()`。同一份字符串放共用模块，两端不会各写一遍。
+ */
+export const CLIENT_CHUNKS_PREFIX = '/vendor/npie-reader/client-chunks';
+
+/**
  * 书单索引文件的默认位置：**空串** = 用插件自己数据目录里的 `books.json`。
  *
  * ★ 这里刻意**不写死绝对路径**。0.7.1 之前它指向作者本机那份 ebook-sorter 书单

@@ -15,7 +15,7 @@
  *   不断言中文原文（那会得到一个「看着对、其实永远查不到」的假绿）。
  */
 import assert from 'node:assert/strict';
-import { readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
@@ -29,6 +29,18 @@ const build = spawnSync(process.execPath, ['build.mjs'], { cwd: pluginRoot, enco
 
 const hostBundle = () => readFileSync(join(pluginRoot, 'lib', 'index.js'), 'utf8');
 const clientBundle = () => readFileSync(join(pluginRoot, 'lib', 'client.js'), 'utf8');
+
+/**
+ * 客户端拆包（0.97.0）后的视图 chunk（`lib/client-chunks/*.js`）。
+ *
+ * ★ 内容类断言必须查「主包 + 全部 chunk」：视图（日记 / 书架 / 论文 / 设置 / 发现）
+ *   已经不在主包里，只查 `client.js` 会把「拆包成功」报成「代码没打进去」。
+ *   主包专属的断言（体积闸、外置 react、动态 import 写法）仍查 `clientBundle()`。
+ */
+const clientChunksDir = join(pluginRoot, 'lib', 'client-chunks');
+const clientChunkNames = () => readdirSync(clientChunksDir).filter((name) => name.endsWith('.js')).sort();
+const clientChunks = () => clientChunkNames().map((name) => readFileSync(join(clientChunksDir, name), 'utf8'));
+const clientAll = () => [clientBundle(), ...clientChunks()].join('\n');
 
 /**
  * 产物里**非第一方**的字节数（依赖被内联时它会立刻暴涨）。
@@ -80,7 +92,8 @@ describe('产物里的接线（源码里有 ≠ 打进去了）', () => {
   });
 
   it('Client 半区带上了粘贴订阅、转 RSS 配置与拖动标记', () => {
-    const text = clientBundle();
+    // ★ 拆包后这些分别在 Discover / Settings / 主包里，所以查的是「主包 + 全部 chunk」。
+    const text = clientAll();
     for (const token of ['npr-discover-drop', 'npr-service-probe', 'data-window-drag']) {
       assert.ok(text.includes(token), `Client 产物里找不到 ${token}`);
     }
@@ -95,7 +108,7 @@ describe('产物里的接线（源码里有 ≠ 打进去了）', () => {
     // ★ 必须在**去注释后**的产物上查：源码的 CSS 注释里抄着宿主 base.css 的规则
     //   原文（含 `data-window-drag-recall`），直接 includes 会把「文档写得详细」
     //   判成「代码打错了」—— 实测踩过。
-    const code = stripComments(clientBundle());
+    const code = stripComments(clientAll());
     assert.ok(!code.includes('data-window-drag-recall'), '产物里出现了 no-drag 反向标记');
     // ★ 交叉校验：剥离器要是把产物剥坏了（多剥），上面那条会变成恒真式。
     //   所以同一条用例里必须证明「该在的还在」。
@@ -117,7 +130,7 @@ describe('书架（电子书）的接线', () => {
   });
 
   it('Client 半区带上了书架界面、pdf.js 传输层与两个前缀', () => {
-    const text = clientBundle();
+    const text = clientAll();
     for (const token of [
       'npr-book-toolbar', 'npr-viewswitch', 'npr-book-stage', 'npr-badge-reading',
       'PDFDataRangeTransport', 'pdfjsAsset',
@@ -130,7 +143,7 @@ describe('书架（电子书）的接线', () => {
   it('★ Client 半区**没有**被拖进任何 Node 内建模块（它跑在浏览器里）', () => {
     // 这条是「共用判据模块不许 import node:*」那条结构性断言的**产物级**对照：
     // 源码干净不代表打包后干净（一个间接 import 就能把 shim 拖进来，而且不报错）。
-    const text = clientBundle();
+    const text = clientAll();
     for (const forbidden of ['node:fs', 'node:path', 'node:os', 'node:url', 'createPanReader', 'readLibraryIndex']) {
       assert.ok(!text.includes(forbidden), `Client 产物里出现了 ${forbidden} —— 宿主半区的东西漏进浏览器了`);
     }
@@ -138,7 +151,8 @@ describe('书架（电子书）的接线', () => {
 
   it('★ pdf.js 保持**动态**导入、没有被内联进客户端 bundle', () => {
     // 内联会让 bundle 从 ~516 KB 涨到 1 MB 以上，而且首屏就要解析 512 KB 的 pdf.js。
-    const text = clientBundle();
+    // pdf.js 的动态导入在书架 chunk 里（0.97.0 拆包），所以查「主包 + 全部 chunk」。
+    const text = clientAll();
     assert.match(text, /import\(\s*pdfjsAsset\(\s*"pdf\.mjs"\s*\)\s*\)/, '动态导入的写法变了（可能被内联了）');
     assert.ok(!text.includes('pdfjsVersion'), 'pdf.js 源码被内联进客户端 bundle 了');
     /**
@@ -268,8 +282,24 @@ describe('书架（电子书）的接线', () => {
     const foreign = foreignBytes(text);
     assert.equal(foreign < 4096, true,
       `产物里有 ${(foreign / 1024).toFixed(0)} KB 非第一方代码 —— 有依赖被内联了`);
-    assert.ok(text.length < 1_980_000,
-      `client.js 有 ${(text.length / 1024).toFixed(0)} KB，第一方代码已经到荒谬的量级`);
+    /**
+     * ★ 0.97.0 客户端拆包后，体积闸分两层量：
+     *   - 主包（启动时必解析）：从 1.95 MB 降到 729 KB，闸定为 **900 KB**；
+     *   - 单个 chunk（切到那个视图才加载）：最大是 `diary` 537 KB，闸定为 **700 KB**；
+     *   - 每个产物都单独过一遍 `foreignBytes`：chunk 也走同一套替身转发，不许把
+     *     React（约 130 KB）或别的依赖真的打进去（那样每个 chunk 都会多一份副本）。
+     */
+    const main = clientBundle();
+    assert.ok(main.length < 900_000,
+      `client.js 有 ${(main.length / 1024).toFixed(0)} KB，主包体积闸 900 KB 被顶破`);
+    for (const name of clientChunkNames()) {
+      const body = readFileSync(join(clientChunksDir, name), 'utf8');
+      assert.ok(foreignBytes(body) < 4096,
+        `chunk ${name} 里有非第一方代码 —— 依赖被重复内联进了 chunk`);
+      assert.ok(body.length < 700_000,
+        `chunk ${name} 有 ${(body.length / 1024).toFixed(0)} KB，超过单 chunk 700 KB 的闸`);
+      assert.equal(body.includes('node_modules'), false, `chunk ${name} 里出现了 node_modules`);
+    }
   });
 
   it('★ 判据前提：esbuild 的模块注释还在（minify 之后 foreignBytes 会变恒 0 的假绿）', () => {
@@ -298,7 +328,7 @@ describe('书架（电子书）的接线', () => {
   it('★ 反向对照：书架的样式类真的定义在产物里（不是只有引用）', () => {
     // `check-classes.mjs` 在源码上查这件事，这里在**产物**上再查一遍 —— 因为 CSS 是
     // 塞在模板串里被一起打包的，模板串写错（比如注释里出现反引号）只有这一步抓得到。
-    const text = clientBundle();
+    const text = clientAll();
     for (const cls of ['npr-book-canvas', 'npr-book-toolbar', 'npr-book-error', 'npr-viewswitch']) {
       assert.ok(text.includes(`.${cls}`), `产物里找不到 .${cls} 的样式定义`);
     }
@@ -320,7 +350,7 @@ describe('日记（第三个 tab）的接线', () => {
   });
 
   it('Client 半区带上了日记界面、日历与路由前缀', () => {
-    const text = clientBundle();
+    const text = clientAll();
     for (const token of [
       'npr-diary-reader', 'npr-diary-scroll', 'npr-diary-cal', 'npr-diary-write',
       'npr-diary-sheet', 'npr-diary-moodrow', 'npr-diary-entry', 'npr-diary-dayrow', 'npr-diary-hit',
@@ -335,14 +365,14 @@ describe('日记（第三个 tab）的接线', () => {
   it('★ 日记的样式类**定义**也在产物里（模板串写错只有这一步抓得到）', () => {
     // 与书架那条同源：CSS 是塞在模板串里一起打包的，注释里一个反引号就能让它
     // 提前闭合 —— 而那种错误是**语法合法**的减法链，用例全绿、App 起不来。
-    const text = clientBundle();
+    const text = clientAll();
     for (const cls of ['npr-diary-reader', 'npr-diary-cal-day', 'npr-diary-write', 'npr-diary-body']) {
       assert.ok(text.includes(`.${cls}`), `产物里找不到 .${cls} 的样式定义`);
     }
   });
 
   it('★ Client 半区没有被拖进日记的宿主实现（它跑在浏览器里）', () => {
-    const text = clientBundle();
+    const text = clientAll();
     for (const forbidden of ['createDiaryStore', 'diaryRoot', 'makeDiaryRoutes']) {
       assert.ok(!text.includes(forbidden), `Client 产物里出现了 ${forbidden} —— 宿主半区的东西漏进浏览器了`);
     }
@@ -357,6 +387,74 @@ describe('日记（第三个 tab）的接线', () => {
       '产物里找不到日记按钮的选中态绑定 —— 第三个 tab 没打进去');
     // 日历图标是那个按钮唯一的视觉标识（`icons.jsx` 里的 path 起点）。
     assert.ok(text.includes('M8 2v4'), '产物里找不到日历图标的路径 —— 第三个按钮可能换了图标或没打进去');
+  });
+});
+
+describe('客户端拆包（0.97.0：视图按需加载）', () => {
+  it('五个视图 chunk 与共享 chunk 都在 lib/client-chunks 里，且非空', () => {
+    const names = clientChunkNames();
+    for (const view of ['library.js', 'papers.js', 'diary.js', 'settings.js', 'discover.js']) {
+      assert.ok(names.includes(view), `缺少视图 chunk ${view}（有：${names.join(', ')}）`);
+      assert.ok(statSync(join(clientChunksDir, view)).size > 1000, `${view} 几乎是空的`);
+    }
+    assert.ok(names.some((name) => name.startsWith('shared-')), '没有 shared-*.js：拆分没生效或 chunk 配置丢了');
+  });
+
+  it('★ 视图实现真的离开了主包：模块注释只出现在 chunk 里、不在 client.js 里', () => {
+    // 模块注释是 esbuild 不 minify 时给每个 input 打的 `// src/client/<文件>`，
+    // 它是「这段代码在哪个产物里」最直接的判据。
+    const main = clientBundle();
+    const moved = {
+      'DiaryApp.jsx': 'diary.js',
+      'LibraryApp.jsx': 'library.js',
+      'SettingsPage.jsx': 'settings.js',
+      'Discover.jsx': 'discover.js',
+      'PapersApp.jsx': 'papers.js',
+    };
+    for (const [moduleName, chunkName] of Object.entries(moved)) {
+      const marker = `// src/client/${moduleName}`;
+      assert.equal(main.includes(marker), false, `${moduleName} 还留在主包里（拆包没生效）`);
+      const chunk = readFileSync(join(clientChunksDir, chunkName), 'utf8');
+      assert.ok(chunk.includes(marker), `${chunkName} 里找不到 ${moduleName} —— 入口映射写错了`);
+    }
+    // 目录 JSON 原来内联在主包（111 KB + 61 KB + 17 KB），现在跟着 Discover chunk 走。
+    for (const needle of ['independent-blogs', 'catalog-health', 'newsletter-feeds']) {
+      assert.equal(main.includes(needle), false, `主包里还有目录数据 ${needle}（应当只在 discover chunk 里）`);
+    }
+    assert.equal(readFileSync(join(clientChunksDir, 'discover.js'), 'utf8').includes('independent-blogs'), true,
+      'discover chunk 里找不到目录数据 —— 数据没跟着视图走');
+  });
+
+  it('主包挂了 React 全局并带 chunk 前缀，懒加载器在主包里', () => {
+    const main = clientBundle();
+    for (const token of [
+      '__dshNpieReaderReact', '__dshNpieReaderJsxRuntime', '__dshNpieReaderReactDOM',
+      '/vendor/npie-reader/client-chunks', 'npr-lazy-view',
+    ]) {
+      assert.ok(main.includes(token), `主包里找不到 ${token}`);
+    }
+  });
+
+  it('★ chunk 只做相对导入、目标都存在（浏览器原生 ESM 不吃裸模块名）', () => {
+    for (const name of clientChunkNames()) {
+      const body = readFileSync(join(clientChunksDir, name), 'utf8');
+      const specs = [...body.matchAll(/\b(?:from|import)\s+"([^"]+)"/g)].map((match) => match[1]);
+      for (const spec of specs) {
+        assert.ok(spec.startsWith('./'), `${name} 里有裸模块/绝对导入 "${spec}" —— 浏览器解析不到`);
+        assert.ok(existsSync(join(clientChunksDir, spec.slice(2))), `${name} 里的 "${spec}" 指向不存在的文件`);
+      }
+    }
+  });
+
+  it('★ 每个 chunk 都带替身转发而不是把 React 打进去（体积闸守的另一半）', () => {
+    // 替身读全局 `__dshNpieReaderReact`；若某个 chunk 意外绕过 alias，会真的打包
+    // react（约 130 KB），foreignBytes 会报出来 —— 这里再做一次更直白的核对：
+    // 真 React 的实现特征串不许出现。
+    for (const name of clientChunkNames()) {
+      const body = readFileSync(join(clientChunksDir, name), 'utf8');
+      assert.equal(/react\.production|__SECRET_INTERNALS_DO_NOT_USE/.test(body), false,
+        `${name} 里像是打进了真 React`);
+    }
   });
 });
 

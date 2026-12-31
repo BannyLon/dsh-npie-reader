@@ -3,7 +3,7 @@
  * bundle (window.__ModuleLoader__ CJS wrapper, react/react-dom external).
  * esbuild is a local development dependency of this package.
  */
-import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as esbuild from 'esbuild';
@@ -167,6 +167,49 @@ await esbuild.build({
   legalComments: 'none',
   banner: { js: banner },
   footer: { js: footer },
+});
+
+// ---- client chunks（按视图懒加载，0.97.0）---------------------------------
+//
+// 主包只留壳与订阅阅读页；日记 / 书架 / 论文 / 设置 / 发现页各自打成 ESM chunk，
+// 由宿主静态路由（`CLIENT_CHUNKS_PREFIX`）托管，客户端第一次切过去才 `import()`。
+// ★ 必须 ESM：浏览器原生 `import()` 只认 ESM；共用代码由 esbuild 的 `splitting`
+//   自动抽成 `shared-<hash>.js`，每个 chunk 相对 `./shared-…js` 引用。
+// ★ React 不内联：`alias` 把 `react` / `react/jsx-runtime` / `react-dom` 指到
+//   `src/client/chunk-runtime/*-shim.js`，替身从主包挂到 `globalThis` 的宿主 React
+//   转发（静态路由的 chunk 解析不到裸模块名）。
+// ★ 每次先清空输出目录：hash 名随代码变化，旧文件堆着会让「哪个 shared 才是现在用的」
+//   变成靠猜，也会让发布包越滚越大。
+const clientChunksDir = join(here, 'lib', 'client-chunks');
+rmSync(clientChunksDir, { recursive: true, force: true });
+await esbuild.build({
+  entryPoints: {
+    library: join(here, 'src/client/chunks/library.jsx'),
+    papers: join(here, 'src/client/chunks/papers.jsx'),
+    diary: join(here, 'src/client/chunks/diary.jsx'),
+    settings: join(here, 'src/client/chunks/settings.jsx'),
+    discover: join(here, 'src/client/chunks/discover.jsx'),
+  },
+  outdir: clientChunksDir,
+  entryNames: '[name]',
+  chunkNames: 'shared-[hash]',
+  bundle: true,
+  splitting: true,
+  format: 'esm',
+  platform: 'browser',
+  target: 'chrome120',
+  jsx: 'automatic',
+  jsxImportSource: 'react',
+  alias: {
+    react: join(here, 'src/client/chunk-runtime/react-shim.js'),
+    'react/jsx-runtime': join(here, 'src/client/chunk-runtime/jsx-runtime-shim.js'),
+    'react-dom': join(here, 'src/client/chunk-runtime/react-dom-shim.js'),
+  },
+  plugins: [cssAsText],
+  define: { __NPIE_READER_VERSION__: JSON.stringify(PLUGIN_VERSION) },
+  sourcemap: false,
+  logLevel: 'info',
+  legalComments: 'none',
 });
 
 /**
