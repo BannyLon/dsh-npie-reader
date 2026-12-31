@@ -57,6 +57,21 @@
   `.npr-set-btn`、地址与按钮同一行、导入所选在选中后实心、反馈走 `.npr-set-flash`；
   关于：链接由两列网格改为按内容定宽（单个链接不再只占半张卡）。守卫：
   `test/settings-unify.test.mjs`（含反向对照与「去注释后查样式」）。
+  同日四次调整（用户：「朗读设置页还是没搞明白，这里应该分两大块：本地和云端」）：
+  现象：朗读页虽然已恢复原样式，但来源仍然混在一起 —— 本地 NeuTTS 的状态条挂在
+  「朗读偏好」组里、系统语音只出现在声音下拉里；云端则把小米 MiMo 嵌在硅基流动的
+  次级块里，两家看起来不是同级；并且本地 NeuTTS 的部署步骤只在 `!neuttsReady` 时
+  藏进 `<details>` 里，机器上已装好的人永远看不到（用户反馈「缺少部署说明」）。
+  修法：朗读页改为「朗读偏好」卡 + 本地 / 云端两个 `.npr-src-step` 大块 + 「念准多音字」
+  卡；每块内两张同级 `.npr-settings-card.npr-src-source.npr-speech-source`：
+  本地 = 系统语音 + 本地 NeuTTS（`NEUTTS_STEPS` 四步部署说明始终可见，不按
+  `neuttsReady` 隐藏、不折叠），云端 = 硅基流动 + 小米 MiMo（各自状态胶囊 + Key 行 +
+  保存 / 测 Key + 元信息 + 折叠说明，同级并列）。状态从旧空心圆点（`.npr-speech-state`）
+  换成书源页同款胶囊 `.npr-src-chip.is-ok / .is-todo`；两大块抬头复用书源页
+  `.npr-src-step-head`（图标徽章）；旧 `.npr-set-group` / `.npr-speech-state` /
+  `.npr-speech-engine` / `.npr-speech-guide` / `.npr-speech-toggle-note` 规则一并删除。
+  守卫：`test/speech-prefs.test.mjs` 的「分成朗读偏好 + 本地 / 云端 + 多音字」「本地块
+  系统语音与 NeuTTS 同级、部署说明始终可见」「云端块两家同级」与胶囊断言（含反向对照）。
 
 - ★ **听书高亮跑到声音前面 / 设置里换了声音继续播旧音色**（0.94.0）。
   现象：用户反馈（2026-12-29）电子书「听本节」的本机语音高亮比声音快；随后设置页把

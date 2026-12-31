@@ -5636,66 +5636,30 @@ button.npr-src-row-name.is-editable:hover { color: var(--npr-accent-strong); }
    ★ 0.76.1 把声音与语速塞进了一个旧的 service 灰盒，与 Key、状态、缓存说明、
      多音字同层：八件事一样重，且灰盒套在白卡上 —— 正是本文件里批评过的
      「卡片套卡片」。用户在截图里说的「太丑」，看的是这一层。
-   ★ 现在不再有盒子。分组靠 `.npr-set-group`（微标 + 自动拉满的细线），
-     控件全部复用设置页既有那一套：
-       · 下拉 → `.npr-set-field.is-select`（自绘折角，不用原生三角）
-       · 分段 → `.npr-segmented`（灰槽 + 白色浮起块）
-       · 开关 → `.npr-switch`
-     语速原来是 `--npr-accent-strong` 橙色实心块，是这一屏唯一的橙块，
-     与墨色的「保存设置」抢注意力；现在与「版心宽度」那组分段器同源。
+   ★ 2026-12-31 用户第三次反馈：这一屏按「本地 / 云端」两大块重排 ——
+       · 朗读偏好（声音 / 语速 / 自动连播）与念准多音字各是一张 `.npr-settings-card`；
+       · 「本地」块内：系统语音 + 本地 NeuTTS 两张同级的 `.npr-src-source` 卡
+         （NeuTTS 的部署步骤始终可见，不再按 `neuttsReady` 藏进 details）；
+       · 「云端」块内：硅基流动 + 小米 MiMo 两张同级卡，不再把 MiMo 嵌进次级块；
+       · 两大块用书源页同款步骤抬头（`.npr-src-step-head`，徽章里换成图标）分界。
+     控件继续复用设置页既有那一套：下拉 `.npr-set-field.is-select`、分段
+     `.npr-segmented`、开关 `.npr-switch`、状态胶囊 `.npr-src-chip`。
    ★ 长解释收进 `<details>`：可见的只有「通没通 / 多少钱 / 怎么选」。 */
 
-/* 2026-12-29 视觉重排：主任务（挑声音）在前，可选云端退后；
-   组内 8–12px 紧凑、组间 28px 留白，状态与它的动作贴在一起。
-   ★ 依旧只用分组微标 + 细线，不新增卡片、不引入彩色徽章。 */
-.npr-speech .npr-set-group { margin-top: 28px; }
-.npr-speech .npr-set-group:first-of-type { margin-top: 0; }
-.npr-speech .npr-set-group-title {
-  margin-bottom: 10px; font-size: 11px; letter-spacing: .12em;
-  color: color-mix(in srgb, var(--npr-fg) 72%, var(--npr-bg));
-}
+/* 顶层是纵向排卡的容器：`.npr-settings-content > section` 的 18px 间距只作用到
+   它的直接子元素，卡片被这层包住后要自己补回同样的节奏。 */
+.npr-speech { display: flex; flex-direction: column; gap: 18px; }
 
-/* 分组微标右侧的状态：比标题轻一档，压在细线前面。
-   ★ 状态点用「空心 / 实心」而不是红绿：设置页没有语义色，两个主题下
-     空心描边与实心墨点在纸色上都读得出来。
-   ★ **点只给状态**（`.is-on` / `.is-off`）。纯说明性文字（「文章 · 电子书共用」）
-     不带点 —— 第一版给所有 state 都画了点，截图里那行像一枚没勾选的单选。 */
-.npr-speech-state {
-  flex: none; display: inline-flex; align-items: center; gap: 5px;
-  color: var(--npr-muted); font-size: 11px; font-weight: 500; letter-spacing: .02em;
-}
-.npr-speech-state.is-on,
-.npr-speech-state.is-off { gap: 6px; }
-.npr-speech-state.is-off::before,
-.npr-speech-state.is-on::before {
-  content: ''; width: 5px; height: 5px; border-radius: 50%; flex: none;
-  border: 1.2px solid color-mix(in srgb, var(--npr-fg) 30%, var(--npr-bg));
-}
-.npr-speech-state.is-on { color: var(--npr-fg); }
-.npr-speech-state.is-on::before { border: 0; background: var(--npr-fg); }
-
-/* 本地引擎状态条：状态与「重新检测」同排、两端对齐。
-   ★ 已就绪时给状态一层极淡的墨色底：这是这一屏唯一有「准备妥当」实感的块，
-     用 fg 混色而不是绿色，浅深主题下都不会跳出纸面。 */
-.npr-speech-engine {
-  display: flex; align-items: center; justify-content: space-between;
-  gap: 12px; min-height: 40px; margin-top: 12px;
-}
-.npr-speech-engine .npr-speech-state.is-on {
-  padding: 4px 10px; border: 1px solid var(--npr-set-line-soft);
-  border-radius: var(--npr-set-radius-ctl);
-  background: color-mix(in srgb, var(--npr-fg) 5%, var(--npr-bg));
-  font-size: 12px; font-weight: 600;
-}
-.npr-speech-engine .npr-speech-state.is-off { font-size: 12px; }
-
-/* 安装引导：一道浅墨竖线把「怎么装」与正式控件分开，不另起灰盒。 */
-.npr-speech-guide {
-  margin-top: 8px; padding-left: 12px;
-  border-left: 2px solid var(--npr-set-line);
-}
-.npr-speech-guide .npr-speech-meta { margin-top: 0; }
-.npr-speech-guide .npr-speech-more { margin-top: 6px; }
+/* 源卡（`.npr-src-source`）内部本来已有 grid gap 12，朗读卡里的几块原来靠
+   margin-top 拉开，进网格后会叠成双倍空隙 —— 在这里清零，间距交给网格。 */
+.npr-speech-source .npr-speech-keyrow,
+.npr-speech-source .npr-speech-style,
+.npr-speech-source .npr-speech-meta,
+.npr-speech-source .npr-speech-more,
+.npr-speech-source .npr-speech-probe { margin-top: 0; }
+/* 源卡抬头里的「重新检测」与状态胶囊同排：按钮 34 高会把抬头撑高，压到 30 更贴合
+   30px 的图标方块与 21px 的胶囊。 */
+.npr-speech-source .npr-src-source-head .npr-speech-test { height: 30px; padding: 0 10px; font-size: 12px; }
 
 /* Key 行：输入框吃掉剩余宽度，两个按钮各自定宽。
    ★ `flex-wrap` 给窄窗口留的：设置页在侧栏展开时内容区只剩 ~500px，
@@ -5826,11 +5790,11 @@ button.npr-src-row-name.is-editable:hover { color: var(--npr-accent-strong); }
 
 /* 开关行：标题 + 一句说明在左、开关在右，垂直居中。
    ★ 说明限宽 540：这一行左侧没有控件挤着，不限宽会一直铺到开关跟前，
-     一行六十来个字，读起来是「一条横线」而不是一段话。 */
+     一行六十来个字，读起来是「一条横线」而不是一段话。
+   ★ 2026-12-31 改用标准 `.npr-settings-toggle-row > div > h4 + p`（与其它设置卡
+     一致），不再另起一套文字样式。 */
 .npr-speech .npr-settings-toggle-row { align-items: center; gap: 18px; }
-.npr-speech .npr-speech-toggle-note { display: flex; flex-direction: column; gap: 3px; margin: 0; max-width: 540px; }
-.npr-speech-toggle-note strong { color: var(--npr-fg); font-size: 12.5px; font-weight: 600; line-height: 1.5; }
-.npr-speech-toggle-note span { color: var(--npr-muted); font-size: 11.5px; line-height: 1.65; }
+.npr-speech .npr-settings-toggle-row > div { max-width: 540px; }
 .npr-speech .npr-settings-toggle-row .npr-switch { flex: none; margin-top: 0; }
 
 /* 操作反馈：与 Key 那条共用一种形态，不新造一条横幅。 */

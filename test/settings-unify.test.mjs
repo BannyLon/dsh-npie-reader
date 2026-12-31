@@ -157,7 +157,7 @@ describe('0.97.0 · 各设置屏统一到同一套控件', () => {
     const allCss = strip(css) + strip(reader.slice(panelStart, panelEnd));
     // 与 scripts/check-classes.mjs 同一份语义钩子清单：只标区块边界，本来就没有样式
     const hooks = new Set(['npr-settings-sources-card', 'npr-width-options', 'npr-diary-layout', 'npr-diary-nav', 'npr-ct-stack']);
-    for (const [name, source] of [['SettingsPage.jsx', settings], ['CaptionSettings.jsx', captions], ['PromptManager.jsx', prompts], ['OpmlImport.jsx', opml]]) {
+    for (const [name, source] of [['SettingsPage.jsx', settings], ['CaptionSettings.jsx', captions], ['PromptManager.jsx', prompts], ['OpmlImport.jsx', opml], ['SpeechSettings.jsx', speech]]) {
       const classes = new Set();
       for (const m of source.matchAll(/className=(?:"([^"]+)"|\{`([^`]+)`\})/g)) {
         const raw = (m[1] ?? m[2] ?? '').replace(/\$\{[^}]*\}/g, ' ');
