@@ -78,7 +78,7 @@ import { DIGEST_MIN_CHARS } from './digest-prompt.js';
 import { SKILL_PROFILES, buildSkillPackage, detectProfile, skillSlugFor } from './book-skill.js';
 import { createToolDefinitions } from './tools.js';
 import { hasWindow, parseWindow, toMillis, windowLabel, withinWindow } from './time-window.js';
-import { SEARCH_LIMITS, matchEntry, normalizeNeedle } from './search.js';
+import { SEARCH_LIMITS, matchEntry, normalizeNeedle, snippetAround } from './search.js';
 import { articleLanguage } from '../language.js';
 import { createPanReader, DEFAULT_CACHE_MAX_BYTES } from './pan.js';
 import { createDigestStore } from './digest-store.js';
@@ -147,6 +147,18 @@ const SERVICE_PROBE_TIMEOUT_MS = 8_000;
  */
 const LIST_ENTRIES_MAX = 300;
 const SEARCH_RESULT_MAX = 100;
+/**
+ * 检索文本缓存上限（0.97.1）。
+ *
+ * 真实数据 632 条订阅正文 ≈ 130 万字纯文本（约 2.6 MB UTF-16）。上限 5000 条 /
+ * 2400 万字 ⇒ 最坏约 48 MB，是「极端情况有顶、正常情况全装得下」：
+ * 上限留得太小会让反复搜索每次都从头转，太大则变成慢性的内存增长。
+ * 超限按插入顺序淘汰最老的（写成 Set 语义的 FIFO 足够；被淘汰的下次搜索会重建）。
+ */
+const SEARCH_TEXT_CACHE_MAX_ENTRIES = 5_000;
+const SEARCH_TEXT_CACHE_MAX_CHARS = 24_000_000;
+/** 预热每一拍处理多少条：约 12 条 ≈ 3–4 ms，不和首屏抢主线程。 */
+const SEARCH_WARM_BATCH = 12;
 const DIGEST_PER_CHANNEL_MAX = 30;
 const DIGEST_CHANNELS_MAX = 20;
 /**
@@ -304,6 +316,11 @@ export class RssService {
     this.guard = createGenerationGuard();
     // 抓原文失败的域名记一笔：某个站整站反爬时，别对它的每一篇文章都重试一遍。
     this.fullTextFailures = new Set();
+    /** 检索正文派生文本缓存（0.97.1）：key → { html, text, lower }，见 searchBodyRecord()。 */
+    this.searchTextCache = new Map();
+    this.searchTextChars = 0;
+    this.searchWarmTimer = undefined;
+    this.searchWarmDone = false;
     /**
      * 抓原文页时的**地址守卫**（SSRF）。默认就是真守卫。
      *
@@ -356,6 +373,8 @@ export class RssService {
       //   失败不阻断服务：凭证缺失只该让「网盘书读不了」。
       await migrateLegacyPanCredentials({ log: (message) => ctx.logger.info(message) })
         .catch((error) => ctx.logger.warn(`[书架] 迁移旧网盘凭证时出错：${error?.message ?? error}`));
+      // 首次搜索不该现场卡 150 ms 去把几百篇 HTML 转成纯文本：启动后分拍预热（内存操作，不碰磁盘）。
+      this.scheduleSearchWarmup();
     });
     ctx.inject(['systemPrompt'], scope => {
       scope.systemPrompt.context({
@@ -2300,6 +2319,83 @@ export class RssService {
   }
 
   /**
+   * 一条条目的「检索正文」派生记录（0.97.1）：`{ html, text, lower }`。
+   *
+   * 为什么要有：`searchArticlesDetailed` 每次调用都对最多 800 条正文重新
+   * `htmlToText`。实测 632 条真实数据，一次未命中的搜索要 **168 ms**（全在主进程
+   * 事件循环上，⌘K 每敲一下就是一次卡顿）；而把转好的文本与它的小写形式留在内存，
+   * 再搜只是 `String.includes`，实测 ~0.7 ms。
+   *
+   * ★ 失效判据是**原始 HTML 字符串本身**：`html` 与记录里的不同就重建。字符串不可变，
+   *   所以不需要版本号 —— 刷新改了条目正文、或打开文章让 `putArticle` 换了缓存正文，
+   *   都会得到一个新字符串，自然失效；同名 key 换新内容也一样。
+   * ★ 同时缓存小写形式：`toLowerCase` 对 2000 万字符是实打实的开销，不能每次搜都做。
+   *   在 `matchEntry` 里对 20k 字符 body 反复小写化是原实现的另一笔隐藏成本。
+   */
+  searchBodyRecord(entry) {
+    const html = this.bodyHtmlOf(entry);
+    if (html === '') return undefined;
+    const cached = this.searchTextCache.get(entry.key);
+    if (cached !== undefined && cached.html === html) return cached;
+    const text = htmlToText(html).slice(0, SEARCH_LIMITS.maxBodyCharsPerEntry);
+    const record = { html, text, lower: text.toLowerCase() };
+    if (cached !== undefined) this.searchTextChars -= cached.text.length;
+    this.searchTextCache.set(entry.key, record);
+    this.searchTextChars += text.length;
+    this.trimSearchTextCache();
+    return record;
+  }
+
+  /** 缓存超过条数 / 总字符上限时，按插入顺序淘汰最老的。 */
+  trimSearchTextCache() {
+    while (
+      this.searchTextCache.size > SEARCH_TEXT_CACHE_MAX_ENTRIES
+      || (this.searchTextChars > SEARCH_TEXT_CACHE_MAX_CHARS && this.searchTextCache.size > 1)
+    ) {
+      const oldestKey = this.searchTextCache.keys().next().value;
+      const oldest = this.searchTextCache.get(oldestKey);
+      this.searchTextCache.delete(oldestKey);
+      this.searchTextChars -= oldest?.text?.length ?? 0;
+    }
+  }
+
+  /**
+   * 启动后分拍把检索文本预热出来（0.97.1）。
+   *
+   * 632 条真实正文一次性转完约 150 ms；不分拍的话，第一次 ⌘K 搜索仍是 150 ms 卡顿。
+   * 每一拍 `SEARCH_WARM_BATCH` 条、`setTimeout(0)` 让出事件循环；计时器 `unref()`
+   * 不阻止进程退出。纯内存操作，不碰磁盘；任何一条失败都不影响搜索本身（按需重建）。
+   */
+  scheduleSearchWarmup() {
+    if (this.searchWarmTimer !== undefined || this.searchWarmDone) return;
+    if (this.store.corrupt || this.dataError !== undefined) return;
+    const entries = this.entriesFor([]);
+    if (entries.length === 0) return;
+    let index = 0;
+    const step = () => {
+      this.searchWarmTimer = undefined;
+      const until = Math.min(index + SEARCH_WARM_BATCH, entries.length);
+      try {
+        for (; index < until; index += 1) {
+          const entry = entries[index];
+          if (entry && typeof entry.key === 'string') this.searchBodyRecord(entry);
+        }
+      } catch {
+        // 预热失败无所谓：搜索时按需重建即可
+        index = entries.length;
+      }
+      if (index < entries.length) {
+        this.searchWarmTimer = setTimeout(step, 0);
+        this.searchWarmTimer.unref?.();
+      } else {
+        this.searchWarmDone = true;
+      }
+    };
+    this.searchWarmTimer = setTimeout(step, 0);
+    this.searchWarmTimer.unref?.();
+  }
+
+  /**
    * 全文检索（Remote 面）。返回值仍是数组 —— 客户端与既有测试都按数组用。
    * 需要统计信息（扫了多少、排除了多少无时间条目）的调用方走 `searchArticlesDetailed`。
    */
@@ -2331,7 +2427,6 @@ export class RssService {
     }
     const seen = new Set();
     const results = [];
-    const bodyText = new Map();
     let scanned = 0;
     let bodiesRead = 0;
     let bodyChars = 0;
@@ -2370,16 +2465,19 @@ export class RssService {
         truncatedBodies = true;
         continue;
       }
-      let text = bodyText.get(entry.key);
-      if (text === undefined) {
-        text = htmlToText(html).slice(0, SEARCH_LIMITS.maxBodyCharsPerEntry);
-        bodyText.set(entry.key, text);
-        bodiesRead += 1;
-        bodyChars += text.length;
-      }
-      const deep = matchEntry({ body: text }, needle);
-      if (deep) {
-        results.push({ ...this.entrySummary(entry), ...deep });
+      // 0.97.1：正文文本不再每次搜索重新 htmlToText —— 走 searchBodyRecord 缓存。
+      // 命中判据与 matchEntry 的 body 分支逐字等价（同一段 text、同一个小写归一），
+      // 摘录仍用 snippetAround 从原文截，保证 snippet 与旧实现完全一致。
+      const record = this.searchBodyRecord(entry);
+      if (record === undefined) continue;
+      bodiesRead += 1;
+      bodyChars += record.text.length;
+      if (record.lower.includes(needle)) {
+        results.push({
+          ...this.entrySummary(entry),
+          matchedIn: 'body',
+          snippet: snippetAround(record.text, needle),
+        });
         if (results.length >= size) break;
       }
     }
