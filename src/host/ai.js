@@ -10,6 +10,7 @@ import { OUTLINE_SYSTEM_PROMPT, buildOutlineInput, parseOutline } from './reflec
 import { buildSynthesisPrompt, parseSynthesis } from './book-skill.js';
 import { buildEpisodeDigestPrompt } from './episode-digest.js';
 import { maskInlineTokens, restoreInlineTokens } from './translation-mask.js';
+import { normalizeConcurrency, runBounded } from './concurrency.js';
 /**
  * AI 伴读 (reading assist): when an article has no published Chinese
  * translation or rewrite for an article, generate one with the harness's
@@ -782,6 +783,76 @@ function titleFromHtml(html, fallback) {
 }
 
 /**
+ * 把一批待翻译的分块按**有界并发**跑完，结果按编号合入 `translations`。
+ *
+ * ★ 串行版的四条语义逐条保留（0.97.0 之前这里是一个 `for` 循环）：
+ *   ① 调用方取消 ⇒ 一条都不再发；
+ *   ② **还没有任何成功结果时**遇到失败 ⇒ 立刻中止其余请求并抛出（多半是模型名 /
+ *      额度 / 网络这类全局故障，继续发只是把同一条错误重复 N 次并计费）；
+ *   ③ 已有成功结果后的单批失败 ⇒ 记下 `lastError`、回调 `onChunk({ error })`，
+ *      其余照常（漏掉的段保留原文，覆盖率如实变小）；
+ *   ④ 撞到 `RATE_LIMIT` ⇒ 并发降回 1，后面的批不再并行（限流时再加并发只会更糟）。
+ *
+ * ★ 并发下「第一批失败」重新定义为「**还没有任何一批成功之前**的失败」：并发 2 时
+ *   第 0、1 批同时在飞，谁先失败都是同一个全局信号，此时 abort 兄弟请求 ——
+ *   它们的结果本来也会随这条错误一起被丢弃。
+ * ★ 调用方传 `concurrency` 未给时按 1 跑（与旧版逐字等价）；生产入口在
+ *   `service.js` 的 `aiConcurrency()` 里按设置决定给 2 还是 1。
+ */
+async function runTranslationChunks({
+  ctx, systemPrompt, chunks, promptFor, translations, options,
+}) {
+  const total = chunks.length;
+  let limit = normalizeConcurrency(options.concurrency, 1);
+  const abort = new AbortController();
+  const workSignal = options.signal
+    ? AbortSignal.any([options.signal, abort.signal])
+    : abort.signal;
+  // ★ 选项整体透传给 `complete()`（重试 / 超时 / 测试注入都在里面），只把 signal
+  //   换成「调用方取消 ∪ 本批中止」的合流信号。
+  const completeOptions = { ...options, signal: workSignal };
+  let successes = 0;
+  let lastError = null;
+  let fatalError = null;
+
+  await runBounded(chunks, async (chunk, index) => {
+    if (options.signal?.aborted) throw new Error('dsh-npie-reader: generation aborted');
+    const allowed = new Set(chunk.segments.map((segment) => segment.id));
+    let raw;
+    try {
+      raw = await complete(ctx, systemPrompt, promptFor(chunk), completeOptions);
+    } catch (error) {
+      // 兄弟请求被我们自己的 abort 掐断：不是它自己的错，不回调也不记成最后错误。
+      if (abort.signal.aborted) throw error;
+      if (options.signal?.aborted) {
+        fatalError ??= error;
+        abort.abort();
+        throw error;
+      }
+      if (error?.aiFailureCode === 'RATE_LIMIT') limit = 1;
+      if (successes === 0) {
+        fatalError ??= error;
+        abort.abort();
+        throw error;
+      }
+      lastError = error;
+      options.onChunk?.({ index, total, error, added: 0 });
+      return;
+    }
+    // ★ 只收**属于本批**的编号：上文段落被模型擅自翻译时，它会复用上一批的编号，
+    //   不设这道过滤就会把「已经翻对的」那一条覆盖掉（详见 mergeTranslations）。
+    //   各批的 allowed 互不相交，所以完成顺序不影响合并结果。
+    const added = mergeTranslations(translations, parseTranslateReply(raw), allowed);
+    successes += 1;
+    options.onChunk?.({ index, total, error: null, added });
+  }, { concurrency: () => limit, signal: workSignal });
+
+  if (options.signal?.aborted) throw new Error('dsh-npie-reader: generation aborted');
+  if (fatalError !== null) throw fatalError;
+  return { lastError };
+}
+
+/**
  * 保结构翻译：**只换文字，结构一个标签都不动**。
  *
  * 与 `generateTranslation` 的差别见 `structure-translate.js` 的文件头 ——
@@ -830,43 +901,18 @@ export async function generateStructuredTranslation(ctx, article, options = {}) 
    */
   const chunks = planTranslationChunks(segments, options.chunking ?? {});
   const translations = new Map();
-  let lastError = null;
-
-  for (let index = 0; index < chunks.length; index += 1) {
-    const chunk = chunks[index];
-    /*
-     * ★ 调用方取消了就**一条都不再发**：`complete()` 里虽然也会被 `signal` 掐断，
-     *   但那时 `ctx.llm.stream()` 已经被调用过一次 —— 对「取消之后一个字都不再发」
-     *   这条纪律来说，那已经是一次多余的请求（而且它会真的发出去再被掐）。
-     */
-    if (options.signal?.aborted) throw new Error('dsh-npie-reader: generation aborted');
-    const allowed = new Set(chunk.segments.map((segment) => segment.id));
-    let raw;
-    try {
-      // 选项整体透传，理由同 `generateTranslation`（重试相关的开关都在里面）。
-      raw = await complete(
-        ctx,
-        STRUCTURE_TRANSLATE_PROMPT,
-        buildTranslatePrompt(chunk.segments, { context: chunk.context }),
-        options,
-      );
-    } catch (error) {
-      lastError = error;
-      /*
-       * ★ 第一批就失败 ⇒ **立刻抛**，不要硬着头皮把剩下十几批跑完。
-       *   第一批失败几乎一定是「模型名写错 / 没配 key / 余额不足」这类**全局性**原因，
-       *   继续跑只是把同一条错误重复 N 次（每次都真的发出请求、真的计费）。
-       */
-      if (translations.size === 0) throw error;
-      options.onChunk?.({ index, total: chunks.length, error, added: 0 });
-      continue;
-    }
-    const parsed = parseTranslateReply(raw);
-    // ★ 只收**属于本批**的编号：上文段落被模型擅自翻译时，它会复用上一批的编号，
-    //   不设这道过滤就会把「已经翻对的」那一条覆盖掉（详见 mergeTranslations）。
-    const added = mergeTranslations(translations, parsed, allowed);
-    options.onChunk?.({ index, total: chunks.length, error: null, added });
-  }
+  /*
+   * ★ 0.97.0：逐批从串行改为有界并发（`runTranslationChunks`，默认由调用方通过
+   *   `options.concurrency` 决定；不传时仍按 1 串行，与旧版逐字等价）。
+   */
+  const { lastError } = await runTranslationChunks({
+    ctx,
+    systemPrompt: STRUCTURE_TRANSLATE_PROMPT,
+    chunks,
+    promptFor: (chunk) => buildTranslatePrompt(chunk.segments, { context: chunk.context }),
+    translations,
+    options,
+  });
 
   const coverage = translationCoverage(segments, translations);
   /*
@@ -936,23 +982,16 @@ export async function generateEbookSectionTranslation(ctx, section, options = {}
   };
 
   const translations = new Map();
-  let lastError = null;
-  for (let index = 0; index < chunks.length; index += 1) {
-    if (options.signal?.aborted) throw new Error('dsh-npie-reader: generation aborted');
-    const chunk = chunks[index];
-    const allowed = new Set(chunk.segments.map((segment) => segment.id));
-    let raw;
-    try {
-      raw = await complete(ctx, EBOOK_TRANSLATE_PROMPT, promptFor(chunk), options);
-    } catch (error) {
-      lastError = error;
-      if (translations.size === 0) throw error;
-      options.onChunk?.({ index, total: chunks.length, error, added: 0 });
-      continue;
-    }
-    const added = mergeTranslations(translations, parseTranslateReply(raw), allowed);
-    options.onChunk?.({ index, total: chunks.length, error: null, added });
-  }
+  // ★ 0.97.0：主轮逐批从串行改为有界并发，语义同 `generateStructuredTranslation`。
+  const main = await runTranslationChunks({
+    ctx,
+    systemPrompt: EBOOK_TRANSLATE_PROMPT,
+    chunks,
+    promptFor,
+    translations,
+    options,
+  });
+  let lastError = main.lastError;
 
   /*
    * 漏段补翻（0.96.0）：模型漏回几条时，对缺的那些**再问一轮**（最多一轮）。
@@ -972,21 +1011,30 @@ export async function generateEbookSectionTranslation(ctx, section, options = {}
   });
   if (missing.length > 0 && options.refillMissing !== false && !options.signal?.aborted) {
     const fillChunks = planTranslationChunks(missing, options.chunking ?? {});
-    for (const chunk of fillChunks) {
-      if (options.signal?.aborted) break;
+    // ★ 补翻同样走有界并发（0.97.0）；但**任意一批失败就停**（abort 其余），
+    //   理由与串行版相同：补翻失败说明是全局故障，继续发只是重复计费。
+    const fillAbort = new AbortController();
+    const fillSignal = options.signal
+      ? AbortSignal.any([options.signal, fillAbort.signal])
+      : fillAbort.signal;
+    const fillOptions = { ...options, signal: fillSignal };
+    await runBounded(fillChunks, async (chunk) => {
+      if (options.signal?.aborted || fillAbort.signal.aborted) return;
       const allowed = new Set(chunk.segments.map((segment) => segment.id));
       try {
-        const raw = await complete(ctx, EBOOK_TRANSLATE_PROMPT, promptFor(chunk), options);
+        const raw = await complete(ctx, EBOOK_TRANSLATE_PROMPT, promptFor(chunk), fillOptions);
         // 主轮已无可用结果不存在「第一批失败就抛」的问题：这里补到几条算几条。
         const added = mergeTranslations(translations, parseTranslateReply(raw), allowed);
         refilled += added;
         options.onChunk?.({ index: chunks.length - 1, total: chunks.length, error: null, added, refill: true });
       } catch (error) {
+        if (fillAbort.signal.aborted) throw error;
         lastError = error;
         options.onChunk?.({ index: chunks.length - 1, total: chunks.length, error, added: 0, refill: true });
-        break;
+        fillAbort.abort();
+        throw error;
       }
-    }
+    }, { concurrency: normalizeConcurrency(options.concurrency, 1), signal: fillSignal });
   }
 
   const coverage = blockCoverage(segments, translations);

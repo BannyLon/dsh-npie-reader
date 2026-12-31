@@ -24,6 +24,7 @@
  *   进度条就会永远停在 97% 然后显示「还剩 1 节」，而那一节其实根本不需要翻。
  */
 import { blockSegments } from '../../ebook-translate.js';
+import { normalizeConcurrency, runBounded } from '../concurrency.js';
 
 /**
  * 同时在跑的书数上限（0.61.0）。
@@ -211,10 +212,19 @@ export function createPrefetchRunner({
      */
     const finished = run.cached + run.done;
     const remaining = Math.max(0, run.total - finished);
-    const partial = run.current !== null && run.current.chunks > 0
-      ? run.current.chunk / run.current.chunks
-      : 0;
-    const etaSeconds = run.state === 'running' ? estimateEtaSeconds(run.durations, remaining) : null;
+    // ★ 0.97.0：同时可能有 2 节在飞，节内进度按**所有在飞节**的小数进度求和
+    //   （旧版只看单节 `run.current`）；没有在飞的节时就是 0。
+    let partial = 0;
+    for (const entry of (run.active ?? new Map()).values()) {
+      if (entry.chunks > 0) partial += entry.chunk / entry.chunks;
+    }
+    /*
+     * ETA 按节并发折算：`durations` 是每节**墙钟**耗时；并发 c 时每节的吞吐是
+     * `c / 平均耗时`，剩余 N 节 ≈ 平均耗时 × N / c。串行（c=1）时与旧版相同。
+     */
+    const etaSeconds = run.state === 'running'
+      ? estimateEtaSeconds(run.durations, remaining / Math.max(1, run.concurrency ?? 1))
+      : null;
     return {
       bookId: run.bookId,
       state: run.state,
@@ -230,7 +240,8 @@ export function createPrefetchRunner({
       translated: finished,
       failed: run.failed.length,
       // 只带前几条节号：界面用来说「第 7、12 节没翻成，点这里重试」。
-      failedSections: run.failed.slice(0, 5).map(item => item.n),
+      // ★ 并发下失败的节可能以完成顺序进数组；对外按节号排序，界面文案才稳定。
+      failedSections: [...run.failed].sort((a, b) => a.n - b.n).slice(0, 5).map(item => item.n),
       skipped: run.skipped,
       current: run.current === null
         ? null
@@ -299,6 +310,12 @@ export function createPrefetchRunner({
     }
     const titles = new Map((ebook.sections ?? []).map((section, index) => [index + 1, section?.title ?? '']));
     /*
+     * ★ 节级并发（0.97.0）：默认 1（串行），由调用方按用户设置传入 2。
+     *   调度器自己**不**默默并发 —— 现有调用方与测试都假定「一次只飞一节」，
+     *   而是否并行是产品设置，不该藏在这层里。
+     */
+    const sectionConcurrency = normalizeConcurrency(options?.concurrency, 1);
+    /*
      * ★ 历史耗时**先读回来**（0.63.0）：`status()` 与 `snapshot()` 都靠
      *   `run.durations` 算 ETA，而它原本只在「这一轮每节译完」后才有值。
      *   于是「上次译到 17% 停下、这次点继续」—— 百分比有了（那是磁盘的结论），
@@ -323,6 +340,9 @@ export function createPrefetchRunner({
       failed: [],
       durations: Array.isArray(history) ? history : [],
       current: null,
+      /** 正在飞的节：`n → { n, title, chunk, chunks }`（0.97.0 起可以多于一个）。 */
+      active: new Map(),
+      concurrency: sectionConcurrency,
       startedAt: Date.now(),
       finishedAt: 0,
       error: '',
@@ -359,23 +379,40 @@ export function createPrefetchRunner({
    * 继续跑完、把那一节记下来，他点一下就能补。
    */
   async function loop(book, ebook, run, targets, titles) {
-    for (const n of targets) {
-      if (run.controller.signal.aborted) {
-        run.state = 'stopped';
-        break;
-      }
+    /*
+     * ★ 0.97.0：逐节改为有界并发（`run.concurrency`，默认 1）。
+     *   `run.current` 保留为「第一个在飞的节」（界面只展示一个），全部在飞节在
+     *   `run.active` 里，节内进度与失败节号都从它汇总。
+     * ★ 统计耗时文件（`stats`）的写入**串行化**：两节同时完成时并发写同一路径会
+     *   互相覆盖 —— `prefetch-stats.js` 的临时文件名按 pid 固定，不带随机后缀。
+     */
+    let statsChain = Promise.resolve();
+    const writeStats = () => {
+      if (stats === null) return Promise.resolve();
+      statsChain = statsChain.then(() => stats.write(run.bookId, run.durations)).catch(() => {});
+      return statsChain;
+    };
+    await runBounded(targets, async (n) => {
+      if (run.controller.signal.aborted) return;
       const startedAt = Date.now();
-      run.current = { n, title: titles.get(n) ?? '', chunk: 0, chunks: 0 };
+      const entry = { n, title: titles.get(n) ?? '', chunk: 0, chunks: 0 };
+      run.active.set(n, entry);
+      run.current = entry;
       try {
         const result = await translateSection(book, ebook, n, {
           signal: run.controller.signal,
           // 强制重译：绕过缓存，重花一次模型调用（只在术语表重译队列里为 true）。
           force: run.force === true,
+          /*
+           * ★ 整本预翻自己已经按节并发了，节内分批就不再并行：否则「2 节 × 2 批」
+           *   同时在飞的请求是 4 个，超过设置承诺的 2 个。传 undefined 让 service
+           *   按设置决定（串行预翻时单节内仍可分 2 批）。
+           */
+          concurrency: run.concurrency > 1 ? 1 : undefined,
           // 分批回调：让长节在进度条上也动一下（见 `prefetchPercent`）。
           onChunk: ({ index, total }) => {
-            if (run.current === null || run.current.n !== n) return;
-            run.current.chunk = index + 1;
-            run.current.chunks = total;
+            entry.chunk = index + 1;
+            entry.chunks = total;
           },
         });
         /*
@@ -386,7 +423,7 @@ export function createPrefetchRunner({
          */
         if (result?.persisted === false) {
           run.failed.push({ n, error: '译文没能写进磁盘' });
-          continue;
+          return;
         }
         run.done += 1;
         run.durations.push(Date.now() - startedAt);
@@ -397,34 +434,40 @@ export function createPrefetchRunner({
          * 而第一节恰恰是唯一能让「正在估算剩余时间」变成数字的那一节。
          * 一次写是几百字节、几毫秒，而节与节之间本来就隔着一次模型调用。
          */
-        if (stats !== null) await stats.write(run.bookId, run.durations);
+        await writeStats();
       } catch (error) {
         // ★ 用户主动停止**不是失败**。算进 failed 的话，界面会显示「译了 6 节、
         //   失败 1 节」，而他明明只是不想继续了。
         if (run.controller.signal.aborted) {
           run.state = 'stopped';
-          break;
+          return;
         }
         run.failed.push({ n, error: String(error?.message ?? error) });
       } finally {
-        run.current = null;
+        run.active.delete(n);
+        if (run.current === entry) {
+          run.current = run.active.size > 0 ? run.active.values().next().value : null;
+        }
       }
-    }
+    }, { concurrency: run.concurrency, signal: run.controller.signal });
     /*
      * ★ `done` 只能表示**真的译完了**（0.64.0 修）。
      *   这里原来无条件写 `done`，而 `loop` 只保证「每个待翻的节都**试过**一遍」——
      *   失败的那几节也「试过」了。于是状态说译完、进度条却停在 83%：
      *   用户截图里那句「已译完 · 共 36 节」配着一条没满的进度条，就是这么来的。
      *   失败的节留在 `run.failed` 里，界面上应该说「还差 6 节没成」，而不是「已译完」。
+     * ★ 0.97.0：用户在节与节之间按了停止（没有在飞请求可中断）时并发调度直接走到
+     *   这里，所以这里也要把 running 改成 stopped。
      */
-    if (run.state === 'running') run.state = run.failed.length > 0 ? 'partial' : 'done';
+    if (run.controller.signal.aborted) run.state = 'stopped';
+    else if (run.state === 'running') run.state = run.failed.length > 0 ? 'partial' : 'done';
     run.finishedAt = Date.now();
     /*
      * 收尾必写一次（0.63.0）：跑到第 2 节就被停、或译完的节数不是 3 的倍数时，
      * 上面那条「每 3 节」永远不会触发 —— 而这一轮恰恰积累了几个有效样本，
      * 扔掉它们等于下次开跑又从零开始。
      */
-    if (stats !== null) void stats.write(run.bookId, run.durations);
+    await writeStats();
   }
 
   /** 停止。只对正在跑的这本书有效；没在跑就返回 `false`，不报错。 */
@@ -486,7 +529,8 @@ export function createPrefetchRunner({
       ...baseline,
       state,
       failed: run.failed.length,
-      failedSections: run.failed.slice(0, 5).map(item => item.n),
+      // ★ 并发下失败的节可能以完成顺序进数组；对外按节号排序，界面文案才稳定。
+      failedSections: [...run.failed].sort((a, b) => a.n - b.n).slice(0, 5).map(item => item.n),
       error: run.error,
     };
   }

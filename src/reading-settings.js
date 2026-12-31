@@ -42,6 +42,15 @@ export const READING_DEFAULTS = {
    */
   digestModel: AI_MODEL_DEFAULT,
   /**
+   * 翻译 / 解读是否允许**同时发两个请求**（0.97.0）。
+   *
+   * 长文翻译分多批、整本预翻分多节、逐章解读分多章 —— 原来全是串行，一次几十秒的
+   * 调用要排到下一次。打开后同时在飞的请求数上限为 2（常量见 `host/concurrency.js`），
+   * 直觉上约省一半墙钟时间；撞到模型 429 时会自动降回串行，不用手动关。
+   * 关闭后逐批串行（与旧版行为一致），适合免费额度紧张或通道限流时使用。
+   */
+  aiParallel: true,
+  /**
    * 书架：**外部**书单文件的位置（`~` 会被展开成主目录）。**留空 = 不用外部书单。**
    *
    * 这是「我已经有一份整理了很久的书单」那条路，与插件自己生成的书单**并列**
@@ -328,7 +337,7 @@ export function validateSettings(patch = {}) {
   if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw new Error('设置必须是对象');
   const result = {};
   for (const [key, value] of Object.entries(patch)) {
-    if (['aiAssist', 'showImages', 'fullText', 'autoTranslate', 'bookshelf'].includes(key)) {
+    if (['aiAssist', 'showImages', 'fullText', 'autoTranslate', 'bookshelf', 'aiParallel'].includes(key)) {
       if (typeof value !== 'boolean') throw new Error(`${key} 必须是布尔值`);
     } else if (key === 'libraryPath') {
       // 空值 = 回到插件数据目录（而不是「没有书单」）。用户想清空输入框时不该报错。

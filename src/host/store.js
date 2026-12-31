@@ -76,9 +76,18 @@ function shardHash(text) {
   return createHash('sha256').update(String(text)).digest('hex').slice(0, 32);
 }
 
-/** 一个订阅的分片文件。文件名用 id 的哈希：id 里可能有冒号、斜杠等不适合做文件名的字符。 */
-export function feedShardPath(id) {
-  return join(shardRootDir(), 'feeds', `${shardHash(id)}.json`);
+/**
+ * 一个订阅的分片文件。文件名用 id 的哈希：id 里可能有冒号、斜杠等不适合做文件名的字符。
+ *
+ * ★ `root` 参数（0.97.0 修）：store 实例必须传构造时固定下来的 `this.shardRoot`，
+ *   不能让函数在写盘时再读一次 `DSH_HOME` —— 测试会在同一进程里反复切 `DSH_HOME`
+ *   并起新 store，旧 store 挂着的去抖保存会写到**新** store 的目录里，两边用同一个
+ *   `${path}.${pid}.tmp` 互相踩：一边 rename 走 temp、另一边 rename 就 ENOENT
+ *   （「偶发的读/写失败」查了半天就是这个）。生产环境环境变量不变，但语义上
+ *   一个 store 本该钉死自己的目录。
+ */
+export function feedShardPath(id, root = shardRootDir()) {
+  return join(root, 'feeds', `${shardHash(id)}.json`);
 }
 
 /** 一个文章 key 落在哪个桶（0..ARTICLE_SHARD_COUNT-1）。 */
@@ -87,8 +96,8 @@ export function articleShardIndex(key) {
   return digest.readUInt32BE(0) % ARTICLE_SHARD_COUNT;
 }
 
-export function articleShardPath(index) {
-  return join(shardRootDir(), 'articles', `b${index}.json`);
+export function articleShardPath(index, root = shardRootDir()) {
+  return join(root, 'articles', `b${index}.json`);
 }
 
 /** 一个 AI 译文 key 落在哪个桶（0..AI_SHARD_COUNT-1）。 */
@@ -97,8 +106,8 @@ export function aiShardIndex(key) {
   return digest.readUInt32BE(0) % AI_SHARD_COUNT;
 }
 
-export function aiShardPath(index) {
-  return join(shardRootDir(), 'ai', `b${index}.json`);
+export function aiShardPath(index, root = shardRootDir()) {
+  return join(root, 'ai', `b${index}.json`);
 }
 
 /**
@@ -492,15 +501,15 @@ export class RssStore {
   async readShards(ids) {
     const [feeds, articleBuckets, aiBuckets] = await Promise.all([
       Promise.all(ids.map(async (id) => {
-        const file = feedShardPath(id);
+        const file = feedShardPath(id, this.shardRoot);
         const sub = await readShardJson(file, `订阅分片 ${id}`);
         return sub.id === id ? sub : { ...sub, id };
       })),
       Promise.all(Array.from({ length: ARTICLE_SHARD_COUNT }, (_, index) => (
-        readShardJson(articleShardPath(index), `文章分片 b${index}`, { optional: true })
+        readShardJson(articleShardPath(index, this.shardRoot), `文章分片 b${index}`, { optional: true })
       ))),
       Promise.all(Array.from({ length: AI_SHARD_COUNT }, (_, index) => (
-        readShardJson(aiShardPath(index), `AI 分片 b${index}`, { optional: true })
+        readShardJson(aiShardPath(index, this.shardRoot), `AI 分片 b${index}`, { optional: true })
       ))),
     ]);
     this.data.subscriptions = feeds;
@@ -681,27 +690,27 @@ export class RssStore {
     const feedsDirty = dirty.feeds.size > 0 || dirty.removed.size > 0;
     if (feedsDirty) await mkdir(join(this.shardRoot, 'feeds'), { recursive: true });
     for (const id of dirty.removed) {
-      if (!dirty.feeds.has(id)) await rm(feedShardPath(id), { force: true });
+      if (!dirty.feeds.has(id)) await rm(feedShardPath(id, this.shardRoot), { force: true });
     }
     if (dirty.feeds.size > 0) {
       const byId = new Map();
       for (const sub of this.data.subscriptions) byId.set(sub.id, sub);
       for (const id of dirty.feeds) {
         const sub = byId.get(id);
-        if (sub === undefined) await rm(feedShardPath(id), { force: true });
-        else await atomicWriteJson(feedShardPath(id), sub);
+        if (sub === undefined) await rm(feedShardPath(id, this.shardRoot), { force: true });
+        else await atomicWriteJson(feedShardPath(id, this.shardRoot), sub);
       }
     }
     if (dirty.articles.size > 0) {
       await mkdir(join(this.shardRoot, 'articles'), { recursive: true });
       for (const bucket of dirty.articles) {
-        await atomicWriteJson(articleShardPath(bucket), pickBucket(this.data.articles, articleShardIndex, bucket));
+        await atomicWriteJson(articleShardPath(bucket, this.shardRoot), pickBucket(this.data.articles, articleShardIndex, bucket));
       }
     }
     if (dirty.ai.size > 0) {
       await mkdir(join(this.shardRoot, 'ai'), { recursive: true });
       for (const bucket of dirty.ai) {
-        await atomicWriteJson(aiShardPath(bucket), pickBucket(this.data.ai, aiShardIndex, bucket));
+        await atomicWriteJson(aiShardPath(bucket, this.shardRoot), pickBucket(this.data.ai, aiShardIndex, bucket));
       }
     }
   }
