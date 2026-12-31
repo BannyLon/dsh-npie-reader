@@ -1212,9 +1212,16 @@
 .npr-lib-search { min-width: 0; height: 28px; padding: 0 9px; border: 1px solid var(--npr-border); border-radius: 7px; background: var(--npr-bg); color: var(--npr-fg); font: inherit; font-size: 12px; }
 .npr-lib-search::placeholder { color: var(--npr-faint); }
 /* 「筛选：xxx ✕」—— 搜索词生效时**自己说出来**，并且是清除入口。
-   ★ 不能让它把输入框挤没：`flex: 0 1 auto` + `max-width` + 省略号。
-   ★ 与输入框同一个高度（28px），否则这一行会以高的那个为准、输入框看起来歪着。 */
-.npr-lib-querychip { display: inline-flex; align-items: center; gap: 4px; flex: 0 1 auto; max-width: 46%; min-width: 0; height: 28px; padding: 0 8px; border: 1px solid var(--npr-border-strong); border-radius: 999px; background: transparent; color: var(--npr-muted); font: inherit; font-size: 11px; cursor: pointer; }
+   ★ 2026-12-31 用户截图：搜索词一出现，搜索框就被压成约 30px 的小方块。
+     根因是 chip 与搜索框**同在第一行**：输入框 `flex: 1 1 0`（basis 0）、分类下拉
+     `flex: 0 0 auto`（上限 176px），320px 侧栏扣掉下拉与 gap 后只剩几十像素。
+     现在 chip 单独占 `.npr-lib-controls` 里的一行（两行之间、有词才出现），
+     第一行恒为「搜索框 │ 分类」，输入框宽度与没搜索时完全一致。
+   ★ 在 column 容器里必须 `align-self: flex-start` + `width: auto`：否则会被
+     stretch（或宿主兜底样式）拉成整条横条。
+   ★ `max-width: 100%` 兜住超长搜索词，配合 span 的 ellipsis 截断。
+   ★ 与输入框同一个高度（28px），上下相邻时刻度一致。 */
+.npr-lib-querychip { display: inline-flex; align-items: center; gap: 4px; align-self: flex-start; width: auto; max-width: 100%; min-width: 0; height: 28px; padding: 0 8px; border: 1px solid var(--npr-border-strong); border-radius: 999px; background: transparent; color: var(--npr-muted); font: inherit; font-size: 11px; cursor: pointer; }
 .npr-lib-querychip > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .npr-lib-querychip:hover { color: var(--npr-fg); }
 .npr-lib-dir select, .npr-lib-sort select { min-width: 0; height: 28px; padding: 0 6px; border: 1px solid var(--npr-border); border-radius: 7px; background: var(--npr-bg); color: var(--npr-fg); font: inherit; font-size: 11px; }

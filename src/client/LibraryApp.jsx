@@ -1037,16 +1037,6 @@ export function LibraryApp({
               placeholder={onReadingTab ? '搜索我在读的书…' : '搜索书名 / 丛书…'}
               value={query} onChange={(event) => setQuery(event.target.value)}
               onKeyDown={(event) => { if (event.key === 'Escape') { event.stopPropagation(); setQuery(''); } }} />
-            {/* ★ 搜索词生效时**必须自己说出来**：统计条那句「1 / 5 本」在用户眼里
-                只是一个数字，而「另外 4 本去哪了」没有任何地方回答。
-                这颗 chip 同时是**清除入口** —— 找回来只需要点一下。 */}
-            {query.trim() !== '' && (
-              <button type="button" className="npr-lib-querychip"
-                title="清除搜索，显示全部"
-                onClick={() => { setQuery(''); searchRef.current?.focus(); }}>
-                <span>筛选：{query.trim()}</span><Icon name="x" size={11} />
-              </button>
-            )}
             {/* ★ 「来源」与「分类」**折叠成同一个下拉**（`<optgroup>` 分组），不是并列两个。
                 两个理由：
                   ① 宽度：这一行是「搜索框（`flex: 1 1 0`）│ 下拉（按内容定宽）」，
@@ -1078,6 +1068,26 @@ export function LibraryApp({
               </label>
             )}
           </div>
+          {/* ★ 搜索词生效时**必须自己说出来**：统计条那句「1 / 5 本」在用户眼里
+              只是一个数字，而「另外 4 本去哪了」没有任何地方回答。
+              这颗 chip 同时是**清除入口** —— 找回来只需要点一下。
+              ★ 2026-12-31（用户截图）：chip 原与搜索框同在第一行，输入搜索词后
+                搜索框立刻被压成一个约 30px 的小方块（只剩原生清除按钮，见
+                「筛选：…」旁边的空框）。根因：该行是「搜索框 `flex: 1 1 0`（basis 0）
+                + chip（按内容）+ 分类下拉（`flex: 0 0 auto`，上限 176px）」，
+                320px 侧栏扣掉下拉与间距只剩几十像素，chip 一出现输入框就归零。
+                现在 chip 是 `.npr-lib-controls` 的直接子项、单独占一行（有词才出现，
+                28px 高、左对齐按内容定宽），第一行恒为「搜索框 │ 分类」——
+                输入框宽度与没搜索时完全一致。
+                ★ 不能另起 `<div className="npr-lib-row">`：`test/library-app.test.mjs`
+                  的 `rowBlocksOf` 按这个类名数行，必须是恰好两条。 */}
+          {query.trim() !== '' && (
+            <button type="button" className="npr-lib-querychip"
+              title="清除搜索，显示全部"
+              onClick={() => { setQuery(''); searchRef.current?.focus(); }}>
+              <span>筛选：{query.trim()}</span><Icon name="x" size={11} />
+            </button>
+          )}
           <div className="npr-lib-row">
             <div className={`npr-status${error !== '' || missing ? ' is-error' : ''}`} role="status" aria-live="polite">{listHint}</div>
             {!onReadingTab && (

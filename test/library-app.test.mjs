@@ -28,6 +28,7 @@ import { BOOK_STATES } from '../src/library.js';
 
 const clientDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'client');
 const app = stripComments(readFileSync(join(clientDir, 'LibraryApp.jsx'), 'utf8'));
+const css = readFileSync(join(clientDir, 'refinements.css'), 'utf8');
 
 /**
  * 取一个 `const <name> = …;` 声明的完整文本。
@@ -727,6 +728,17 @@ function searchSystemViolationsOf(code) {
     return found; // 行数不对时 ⑧ 没有意义，报一条就够
   }
 
+  // ★ 判据 ⑨（2026-12-31，用户截图）：搜索词生效时的「筛选：xxx」chip 必须**独立于两行**，
+  //   不能塞进任何一行 —— 第一行是「输入框 `flex: 1 1 0`（basis 0）＋ 分类下拉（0 0 auto，
+  //   176px 上限）」，320px 侧栏扣掉下拉与 gap 后只剩几十像素；chip 一进这一行，
+  //   输入框立刻被压到约 30px（只剩原生清除按钮，见用户截图）。
+  if (!block.includes('className="npr-lib-querychip"')) {
+    found.push('「筛选：xxx」chip 不在搜索系统块里 —— 搜索生效时没有交代也没有清除入口');
+  }
+  if (rows.some((row) => row.includes('npr-lib-querychip'))) {
+    found.push('「筛选：xxx」chip 和某一行的可伸缩项挤在同一行 —— 320px 侧栏下输入框会被压成一个小方块');
+  }
+
   // ★ 判据 ⑧：每行「可伸缩项在前、按内容定宽的下拉在后」。flex 行按 DOM 顺序摆，
   //   顺序写反下拉就跑到左边、右边空出来（不会报错，只是画面不对）。
   ROW_PARTS.forEach(([rowLabel, [left, right]], index) => {
@@ -832,14 +844,43 @@ describe('★ 书架：搜索框必须与分类 / 结果 / 排序合成一套（
   });
 
   it('★ 反向对照 ⑦：四件退回**一个块**（0.9.5 的共用列形状）必须变红', () => {
-    // 删掉「第一行收尾 + 第二行开头」这一对，两条行就并成一条 ——
-    // 正是 0.9.5 那个共用列网格的 DOM 形状（也是用户报的折行的来源）。
-    const mutated = mutateBlock(app,
-      (b) => b.replace(ROW_CLOSE + '\n          ' + ROW_OPEN, ''), '把两条行并成一条');
+    // 删掉第一行收尾之后到第二行开标签之间的全部内容（含可选的 chip 块），
+    // 两条行就并成一条 —— 正是 0.9.5 那个共用列网格的 DOM 形状（也是用户报的折行的来源）。
+    // ★ 不能用「第一行收尾 + 第二行开头」这个相邻串：2026-12-31 起「筛选：xxx」chip
+    //   块插在两行之间（有词才渲染），那个相邻串已经不存在。
+    const mutated = mutateBlock(app, (b) => {
+      const firstOpen = b.indexOf(ROW_OPEN);
+      const firstEnd = b.indexOf(ROW_CLOSE, firstOpen);
+      const secondOpen = b.indexOf(ROW_OPEN, firstEnd + ROW_CLOSE.length);
+      if (firstOpen === -1 || firstEnd === -1 || secondOpen === -1) return b;
+      return b.slice(0, firstEnd) + b.slice(secondOpen + ROW_OPEN.length);
+    }, '把两条行并成一条');
     assert.ok(
       searchSystemViolationsOf(mutated).some((item) => item.includes('不是两条行')),
       '退回单块居然没被判红 —— 那排序下拉随时会被分类那一列重新撑宽、结果行重新折行',
     );
+  });
+
+  it('★ 反向对照 ⑩：把「筛选：xxx」chip 塞回搜索框那一行必须变红（用户截图：输入框被压成 30px 方块）', () => {
+    const mutated = mutateBlock(app,
+      (b) => b.replace(INPUT_RE, (match) => '<button type="button" className="npr-lib-querychip" />' + match),
+      '把 chip 塞回第一行');
+    assert.notEqual(mutated, app, '变异没有生效 —— 这条对照是假绿，先修锚点');
+    assert.ok(
+      searchSystemViolationsOf(mutated).some((item) => item.includes('chip')),
+      'chip 和搜索框挤在同一行，居然没被判红 —— 输入框随时会再被压成小方块',
+    );
+  });
+
+  it('搜索框不被 chip 挤没：chip 独立成行、按内容定宽（CSS 侧守）', () => {
+    const chip = /(?:^|\n)\.npr-lib-querychip \{([^}]*)\}/.exec(css)?.[1] ?? '';
+    assert.match(chip, /align-self: flex-start/);
+    assert.match(chip, /width: auto/);
+    assert.match(chip, /max-width: 100%/);
+    assert.doesNotMatch(chip, /max-width: 46%/, 'chip 不能再带回 46% 上限 —— 那是它与搜索框同处一行时的旧写法');
+    // 反向对照：旧规则（同行 + 46%）喂给同一组断言必须失败
+    const oldChip = /(?:^|\n)\.npr-lib-querychip \{([^}]*)\}/.exec('.npr-lib-querychip { flex: 0 1 auto; max-width: 46%; }')?.[1] ?? '';
+    assert.doesNotMatch(oldChip, /align-self: flex-start/, '反向对照没起作用：旧规则居然也带 align-self');
   });
 
   it('★ 反向对照 ⑧：第二行里「结果行」与「排序」对调必须变红', () => {
