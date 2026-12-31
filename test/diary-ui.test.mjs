@@ -117,9 +117,10 @@ describe('切换：四条分支互斥渲染，且「离开」都带目标', () =
   });
 
   it('从书架/论文/日记往回切时，目标模式各自映射对（不是恒 feeds）', () => {
-    assert.match(reader, /<LibraryApp[^>]*onExit=\{\(next\) => setMode\(next === 'diary' \|\| next === 'paper' \? next : 'feeds'\)\}/,
+    // 0.97.0：切换统一走 `switchMode`（先等目标 chunk 加载完再 setMode，见 view-chunks.js）。
+    assert.match(reader, /<LibraryApp[^>]*onExit=\{\(next\) => void switchMode\(next === 'diary' \|\| next === 'paper' \? next : 'feeds'\)\}/,
       '书架的 onExit 没认出 diary/paper ⇒ 在书架里点「日记」或「论文」会落回订阅');
-    assert.match(reader, /<DiaryApp[^>]*onExit=\{\(next\) => setMode\(next === 'library' \|\| next === 'paper' \? next : 'feeds'\)\}/,
+    assert.match(reader, /<DiaryApp[^>]*onExit=\{\(next\) => void switchMode\(next === 'library' \|\| next === 'paper' \? next : 'feeds'\)\}/,
       '日记的 onExit 没认出 library/paper ⇒ 在日记里点「书」或「论文」会落回订阅');
   });
 
@@ -127,11 +128,11 @@ describe('切换：四条分支互斥渲染，且「离开」都带目标', () =
     // 旧写法（两个视图时代）是 `onExit={() => setMode('feeds')}` —— 第三个视图一来
     // 它就把「去日记」压成「回订阅」，而且**没有任何报错**。
     const old = reader.replace(
-      /onExit=\{\(next\) => setMode\(next === 'diary' \|\| next === 'paper' \? next : 'feeds'\)\}/,
+      /onExit=\{\(next\) => void switchMode\(next === 'diary' \|\| next === 'paper' \? next : 'feeds'\)\}/,
       "onExit={() => setMode('feeds')}",
     );
     assert.notEqual(old, reader, '替换没生效，反向对照是假绿');
-    assert.doesNotMatch(old, /<LibraryApp[^>]*onExit=\{\(next\) => setMode\(next === 'diary'/,
+    assert.doesNotMatch(old, /<LibraryApp[^>]*onExit=\{\(next\) => void switchMode\(next === 'diary'/,
       '无参 onExit 居然还判绿 —— 判据没牙');
   });
 });
@@ -661,7 +662,7 @@ describe('AI 整理：整天，不是逐条', () => {
 const bookReader = read('BookReader.jsx');
 const bookEbook = read('BookEbook.jsx');
 
-/** ① 的判据：`writeReflection` 里 `setDiaryIntent` 必须排在 `setMode('diary')` 之前。 */
+/** ① 的判据：`writeReflection` 里 `setDiaryIntent` 必须排在切换视图（setMode / switchMode）之前。 */
 function intentRecordedBeforeSwitch(code) {
   const at = code.indexOf('const writeReflection = (book) => {');
   if (at < 0) return false;
@@ -669,7 +670,8 @@ function intentRecordedBeforeSwitch(code) {
   if (end < 0) return false;
   const body = code.slice(at, end);
   const intentAt = body.indexOf('setDiaryIntent(');
-  const modeAt = body.indexOf("setMode('diary')");
+  const modeMatch = /(?:setMode|switchMode)\('diary'\)/.exec(body);
+  const modeAt = modeMatch === null ? -1 : modeMatch.index;
   return intentAt >= 0 && modeAt >= 0 && intentAt < modeAt;
 }
 
@@ -724,8 +726,8 @@ describe('入口二：阅读页「读完」那一行 → 写读后感', () => {
 
   it('★ 反向对照：把两步调换顺序，上面那条必须变红', () => {
     const swapped = reader
-      .replace("    setMode('diary');\n  };", '  };')
-      .replace('  const writeReflection = (book) => {\n', "  const writeReflection = (book) => {\n    setMode('diary');\n");
+      .replace("    void switchMode('diary');\n  };", '  };')
+      .replace('  const writeReflection = (book) => {\n', "  const writeReflection = (book) => {\n    void switchMode('diary');\n");
     assert.notEqual(swapped, reader, '替换没生效，反向对照是假绿');
     assert.equal(intentRecordedBeforeSwitch(swapped), false, '先切视图居然还判绿 —— 判据没牙');
   });
