@@ -5700,36 +5700,37 @@ button.npr-src-row-name.is-editable:hover { color: var(--npr-accent-strong); }
 /* Key 行：输入框吃掉剩余宽度，两个按钮各自定宽。
    ★ `flex-wrap` 给窄窗口留的：设置页在侧栏展开时内容区只剩 ~500px，
      不换行的话「测 Key」会被顶出卡片。 */
-.npr-speech-keyrow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+.npr-speech-keyrow { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 12px; }
 .npr-speech-keyrow .npr-speech-key { flex: 1 1 240px; max-width: none; min-width: 0; }
 
-/* 主按钮：与 `.npr-set-btn.is-primary` 同一套数字（32 / 圆角 10 / 12 字 / 强调色实心）。
-   ★ 2026-12-31：原来是 34 高 / 圆角 8 / 墨色实心，和书源页与提示词页的主色按钮不是
-     同一颗按钮；现在三屏统一成「能点的动作 = 强调色实心，其余 = 描边」。
+/* 主按钮：与 `.npr-settings-footer button` 同一套数字（34 / 8 / 12.5 / 600 / 墨底纸字）。
+   ★ 2026-12-31 用户反馈：朗读页原来的结构、布局与墨色主按钮是合适的，不要跟着
+     书源页改成 32 高 / 强调色实心 —— 这一屏是唯一例外，仅补 hover 过渡。
    ★ 必须写 `.npr-speech .npr-speech-save` 两级：PANEL_CSS 里有裸 button 的
      `width:100%` 兜底，单类选择器会被它压过去。 */
 /* ★ `width: auto` 不是可有可无：PANEL_CSS 给裸 button 留了 `width: 100%` 兜底，
    在 grid 列里（内容列是 `minmax(0,…)`）它会被拉成一条跟下拉一样长的横条 ——
    第一版截图里「试听」就是一条 250px 的空条，文字飘在中间。 */
 .npr-speech .npr-speech-save {
-  flex: none; width: auto; height: 32px; padding: 0 12px; border: 0; border-radius: var(--npr-set-radius-ctl);
-  background: var(--npr-accent); color: var(--npr-bg);
-  font: inherit; font-size: 12px; font-weight: 600; cursor: pointer;
+  flex: none; width: auto; height: 34px; padding: 0 14px; border: 0; border-radius: 8px;
+  background: var(--npr-fg); color: var(--npr-bg);
+  font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer;
+  box-shadow: 0 1px 2px rgba(0,0,0,.12);
   transition: background-color .12s ease;
 }
-.npr-speech .npr-speech-save:hover:not(:disabled) { background: var(--npr-accent-strong); }
+.npr-speech .npr-speech-save:hover:not(:disabled) { background: color-mix(in srgb, var(--npr-fg) 88%, var(--npr-bg)); }
 /* 次按钮：只有一条边。设置页里除页脚外没有第二颗主按钮。 */
 .npr-speech .npr-speech-test {
-  flex: none; justify-self: start; width: auto; height: 32px; padding: 0 12px;
-  border: 1px solid var(--npr-set-line); border-radius: var(--npr-set-radius-ctl); background: transparent;
-  color: var(--npr-fg); font: inherit; font-size: 12px; font-weight: 500; cursor: pointer;
-  transition: background-color .12s ease, border-color .12s ease;
+  flex: none; justify-self: start; width: auto; height: 34px; padding: 0 12px;
+  border: 1px solid var(--npr-set-line); border-radius: 8px; background: transparent;
+  color: var(--npr-fg); font: inherit; font-size: 12px; cursor: pointer;
+  transition: background-color .12s ease;
 }
-.npr-speech .npr-speech-test:hover:not(:disabled) { background: color-mix(in srgb, var(--npr-fg) 5%, transparent); border-color: color-mix(in srgb, var(--npr-fg) 16%, var(--npr-bg)); }
+.npr-speech .npr-speech-test:hover:not(:disabled) { background: var(--npr-hover); }
 .npr-speech .npr-speech-save:disabled,
-.npr-speech .npr-speech-test:disabled { opacity: .5; cursor: default; }
+.npr-speech .npr-speech-test:disabled { opacity: .42; cursor: default; box-shadow: none; }
 .npr-speech .npr-speech-save:focus-visible,
-.npr-speech .npr-speech-test:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--npr-set-ring-btn); }
+.npr-speech .npr-speech-test:focus-visible { outline: 2px solid var(--npr-fg); outline-offset: 2px; }
 
 /* 风格指令（2026-12-30）：证明「怎么念」不是「念什么」。
    沿用设置页字段那套圆角 / 边框 / 底色，不新造视觉；textarea 给行高与纵向缩放。 */
