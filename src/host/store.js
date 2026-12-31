@@ -8,6 +8,7 @@ import { constants } from 'node:fs';
 import { access, chmod, copyFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
+import { createHash } from 'node:crypto';
 import { guardFs } from './disk-errors.js';
 
 /** `$DSH_HOME` 环境变量名，与宿主 dsh-home-paths 一致。 */
@@ -40,6 +41,64 @@ const MAX_HIDDEN_IDS = 2_000;
 
 export function dataFilePath() {
   return join(resolveDshHome(), 'storages', 'dsh-npie-reader', 'data.json');
+}
+
+/**
+ * ★ 0.97.0 起，`data.json` 只放**小状态**（设置 / 已读 / 收藏 / 隐藏 / 书架进度
+ *   / 目录），大的三块拆成独立分片，按「谁变了写谁」落盘：
+ *
+ * ```
+ * <数据目录>/
+ *   data.json                   状态（含 subscriptionIds：订阅的 id 顺序）
+ *   data/feeds/<id 的哈希>.json   每个订阅一个文件（meta + entries 正文）
+ *   data/articles/b0..b7.json    文章正文缓存，按 key 哈希分成 8 个桶
+ *   data/ai/b0..b3.json          AI 译文，按 key 哈希分成 4 个桶
+ * ```
+ *
+ * 为什么是「每订阅一份 + 定数桶」而不是「每条记录一个文件」：
+ * 实测 650 个 12 KB 的小文件，冷读要 93 ms（readdir + 逐个 open + parse），
+ * 而同样 7.8 MB 的单个文件只要 7 ms。分片的价值是**写**只写脏的那份，
+ * 不能把读盘变成几百次 open。订阅 ≤ 100 个、正文桶 8 个、AI 桶 4 个，
+ * 读盘始终是几十次以内的并行读；写盘只碰真正变了的那一两个文件。
+ */
+const SHARD_ROOT_NAME = 'data';
+/** 文章正文缓存的桶数。8 桶 × 200 KB 量级，单次写盘 < 1 ms。 */
+export const ARTICLE_SHARD_COUNT = 8;
+/** AI 译文的桶数（写入频率低、单条较大，桶少一点减少启动时的文件数）。 */
+export const AI_SHARD_COUNT = 4;
+
+/** 分片根目录 `<数据目录>/data`。 */
+export function shardRootDir() {
+  return join(pluginDataDir(), SHARD_ROOT_NAME);
+}
+
+function shardHash(text) {
+  return createHash('sha256').update(String(text)).digest('hex').slice(0, 32);
+}
+
+/** 一个订阅的分片文件。文件名用 id 的哈希：id 里可能有冒号、斜杠等不适合做文件名的字符。 */
+export function feedShardPath(id) {
+  return join(shardRootDir(), 'feeds', `${shardHash(id)}.json`);
+}
+
+/** 一个文章 key 落在哪个桶（0..ARTICLE_SHARD_COUNT-1）。 */
+export function articleShardIndex(key) {
+  const digest = createHash('sha256').update(`articles\0${String(key)}`).digest();
+  return digest.readUInt32BE(0) % ARTICLE_SHARD_COUNT;
+}
+
+export function articleShardPath(index) {
+  return join(shardRootDir(), 'articles', `b${index}.json`);
+}
+
+/** 一个 AI 译文 key 落在哪个桶（0..AI_SHARD_COUNT-1）。 */
+export function aiShardIndex(key) {
+  const digest = createHash('sha256').update(`ai\0${String(key)}`).digest();
+  return digest.readUInt32BE(0) % AI_SHARD_COUNT;
+}
+
+export function aiShardPath(index) {
+  return join(shardRootDir(), 'ai', `b${index}.json`);
 }
 
 /**
@@ -262,9 +321,21 @@ export class RssStore {
   constructor(logger) {
     this.logger = logger;
     this.path = dataFilePath();
+    this.shardRoot = shardRootDir();
     this.data = defaults();
     this.saveTimer = undefined;
     this.saving = Promise.resolve();
+    /**
+     * 哪些分片是脏的（0.97.0 分片落盘）。
+     *
+     * ★ 为什么必须有脏标记而不是每次 `flush()` 全量写：分片的意义就是
+     *   「点一下已读只写 2 KB 的 data.json」，没有脏标记就只能重新写 8 MB 的
+     *   feeds 分片，等于没拆。每个写方法自己知道碰了哪一块；`touch()`（无参）
+     *   默认只标状态——service.js 里所有直接改 settings/library 之后调的
+     *   `this.store.touch()` 都是这一类。直接改订阅对象的地方（refresh /
+     *   backfill / updateSubscription）必须调 `touchFeed(sub.id)`，否则改动静默不落盘。
+     */
+    this.dirty = emptyDirty();
     /**
      * 数据文件读不出来（坏 JSON / 读不动）时置位：**此后 `flush()` 一律拒绝写盘**。
      *
@@ -299,37 +370,25 @@ export class RssStore {
     try {
       const raw = await readFile(this.path, 'utf8');
       const parsed = JSON.parse(raw);
-      this.data = { ...defaults(), ...parsed };
-      this.data.settings = { ...defaults().settings, ...(parsed.settings ?? {}) };
-      // 嵌套对象要单独归一：`{...defaults(), ...parsed}` 只会整块覆盖，
-      // 老版本数据里没有 `catalog` 时能靠默认值兜住，但**只写了一半**的 catalog
-      // （比如只有 sources）会让 `hidden` 变成 undefined，后面 `.includes` 直接抛。
-      this.data.catalog = {
-        sources: Array.isArray(parsed.catalog?.sources) ? parsed.catalog.sources : [],
-        hidden: Array.isArray(parsed.catalog?.hidden) ? parsed.catalog.hidden : [],
-        // `service` 是后加的字段：老数据里没有它，而 `{...defaults(), ...parsed}` 是整块覆盖，
-        // 不单独归一的话 `this.data.catalog.service` 会是 undefined ⇒ `.base` 直接抛。
-        service: { base: typeof parsed.catalog?.service?.base === 'string' ? parsed.catalog.service.base : '' },
-      };
-      // 同上：`library` 是后加的字段，且 `states` 是嵌套对象 —— 不单独归一的话
-      // 老数据升上来会得到 `this.data.library === undefined`，写进度时直接抛。
-      this.data.library = {
-        states: parsed.library?.states !== null && typeof parsed.library?.states === 'object' && !Array.isArray(parsed.library.states)
-          ? parsed.library.states
-          : {},
-        importedFrom: typeof parsed.library?.importedFrom === 'string' ? parsed.library.importedFrom : '',
-      };
-      // 同上：`hidden` 是后加的字段，且是**嵌套对象** —— 老数据里没有它时
-      // `{...defaults(), ...parsed}` 能靠默认值兜住，但只要用户那份文件里恰好写了
-      // 一个 `hidden: []`（数组），`this.data.hidden[key]` 就变成往数组上挂属性 ⇒
-      // 既不报错也不生效，隐藏按钮点了没反应。这里统一归成普通对象。
-      this.data.hidden = isPlainObject(parsed.hidden) ? parsed.hidden : {};
+      if (!isPlainObject(parsed)) throw new Error('data.json 顶层不是对象');
+      const info = this.applyDocument(parsed);
+      // 旧格式 = 整份文档（subscriptions / articles / ai 三个大块都在 data.json 里）。
+      // 新格式只要读 data.json 这个状态文件 + 按 subscriptionIds 读 feeds 分片 + 所有桶
+      // （即使一个订阅都没有，文章桶 / AI 桶仍可能有内容）。
+      if (!info.legacy) await this.readShards(info.ids);
       // 读成功就清掉上一次失败留下的标记：`load()` 可以被调多次（测试、以及将来的
       // 「用户手工修好文件后重载」），不清的话会一直拒绝写盘。
       this.corrupt = false;
       this.corruptReason = '';
       this.quarantinedTo = undefined;
       this.loaded = true;
+      if (info.legacy) {
+        // ★ 迁移写盘失败不能把 load 判成「数据损坏」：内存里数据完好，旧格式文件也还在，
+        //   脏标记原样保留，下一次 touch()/flush() 会重试。
+        await this.migrateLegacyFile(raw).catch((error) => {
+          this.logger?.warn?.('dsh-npie-reader: 旧格式迁移写盘失败（稍后重试）：%s', String(error?.message ?? error));
+        });
+      }
     } catch (error) {
       if (error?.code !== 'ENOENT') {
         this.corrupt = true;
@@ -339,7 +398,8 @@ export class RssStore {
         //   启动就变成 ENOENT ⇒ 走「全新用户」分支 ⇒ 之后一切照常写入，用户再也
         //   看不到出过事、也不知道自己那份数据还在不在。复制让原文件**逐字节留在
         //   原地**，用户能自己打开检查、自己修。
-        this.quarantinedTo = await quarantineCopy(this.path).catch(() => undefined);
+        // ★ 分片坏掉时取证的是那份分片（error.shard），不是完好的 data.json。
+        this.quarantinedTo = await quarantineCopy(error?.shard ?? this.path).catch(() => undefined);
         throw new Error('dsh-npie-reader: cannot read saved data; refusing to overwrite it', { cause: error });
       }
       // ★ ENOENT = 「文件不在」。这一支**不一定是新用户**：插件升级、误删、同步工具
@@ -352,7 +412,7 @@ export class RssStore {
       //
       //   所以这里区分两种 ENOENT：
       //     · 目录里**没有任何** `data.json*` 痕迹 ⇒ 真·新用户，照旧静默建默认值。
-      //     · 有痕迹（`.bak-*` / `.corrupt-*`）⇒ 这是**丢过数据的老用户**。
+      //     · 有痕迹（`.bak-*` / `.corrupt-*` / 分片目录）⇒ 这是**丢过数据的老用户**。
       //       不写盘（置 `corrupt`），并把这件事说出来，让界面/日志能告诉用户
       //       「你的数据文件不见了，我找到了备份但没有自作主张恢复」。
       const trace = await findDataTrace(this.path).catch(() => undefined);
@@ -373,8 +433,145 @@ export class RssStore {
     }
   }
 
-  /** Schedule a debounced atomic save (500 ms). */
+  /**
+   * 把磁盘上的文档装进 `this.data`（只做形状归一，不读分片文件）。
+   *
+   * @returns `{{ legacy: boolean, ids: string[] }}`
+   *   `legacy` = 旧格式（整份文档，含 subscriptions / articles / ai 三个大块）；
+   *   `ids` = 订阅 id 的顺序（新格式时按它去读 feeds 分片）。
+   */
+  applyDocument(parsed) {
+    const legacy = Object.hasOwn(parsed, 'subscriptions') || Object.hasOwn(parsed, 'articles') || Object.hasOwn(parsed, 'ai');
+    // subscriptionIds 只是磁盘上的索引（顺序 + 分片文件名来源），不进 store.data。
+    const { subscriptionIds, subscriptions, articles, ai, ...rest } = parsed;
+    this.data = { ...defaults(), ...rest };
+    this.data.settings = { ...defaults().settings, ...(isPlainObject(parsed.settings) ? parsed.settings : {}) };
+    // 嵌套对象要单独归一：`{...defaults(), ...parsed}` 只会整块覆盖，
+    // 老版本数据里没有 `catalog` 时能靠默认值兜住，但**只写了一半**的 catalog
+    // （比如只有 sources）会让 `hidden` 变成 undefined，后面 `.includes` 直接抛。
+    this.data.catalog = {
+      sources: Array.isArray(parsed.catalog?.sources) ? parsed.catalog.sources : [],
+      hidden: Array.isArray(parsed.catalog?.hidden) ? parsed.catalog.hidden : [],
+      // `service` 是后加的字段：老数据里没有它，而 `{...defaults(), ...parsed}` 是整块覆盖，
+      // 不单独归一的话 `this.data.catalog.service` 会是 undefined ⇒ `.base` 直接抛。
+      service: { base: typeof parsed.catalog?.service?.base === 'string' ? parsed.catalog.service.base : '' },
+    };
+    // 同上：`library` 是后加的字段，且 `states` 是嵌套对象 —— 不单独归一的话
+    // 老数据升上来会得到 `this.data.library === undefined`，写进度时直接抛。
+    this.data.library = {
+      states: parsed.library?.states !== null && typeof parsed.library?.states === 'object' && !Array.isArray(parsed.library.states)
+        ? parsed.library.states
+        : {},
+      importedFrom: typeof parsed.library?.importedFrom === 'string' ? parsed.library.importedFrom : '',
+    };
+    // 同上：`hidden` 是后加的字段，且是**嵌套对象** —— 老数据里没有它时
+    // `{...defaults(), ...parsed}` 能靠默认值兜住，但只要用户那份文件里恰好写了
+    // 一个 `hidden: []`（数组），`this.data.hidden[key]` 就变成往数组上挂属性 ⇒
+    // 既不报错也不生效，隐藏按钮点了没反应。这里统一归成普通对象。
+    this.data.hidden = isPlainObject(parsed.hidden) ? parsed.hidden : {};
+    this.data.favorites = isPlainObject(parsed.favorites) ? parsed.favorites : {};
+    this.data.read = isPlainObject(parsed.read) ? parsed.read : {};
+    this.data.companionContexts = isPlainObject(parsed.companionContexts) ? parsed.companionContexts : {};
+    this.data.recent = Array.isArray(parsed.recent) ? parsed.recent : [];
+    // 三个大块在两种格式里都要有确定形状（内存里始终是完整文档）。
+    this.data.subscriptions = [];
+    this.data.articles = {};
+    this.data.ai = {};
+    if (legacy) {
+      this.data.subscriptions = Array.isArray(subscriptions) ? subscriptions.filter(isPlainObject) : [];
+      this.data.articles = isPlainObject(articles) ? articles : {};
+      this.data.ai = isPlainObject(ai) ? ai : {};
+    }
+    const ids = Array.isArray(subscriptionIds)
+      ? subscriptionIds.filter((id) => typeof id === 'string' && id !== '')
+      : this.data.subscriptions.map((sub) => sub.id).filter((id) => typeof id === 'string' && id !== '');
+    return { legacy, ids };
+  }
+
+  /** 读分片：每个订阅一份、文章 8 桶、AI 4 桶，全部并行。 */
+  async readShards(ids) {
+    const [feeds, articleBuckets, aiBuckets] = await Promise.all([
+      Promise.all(ids.map(async (id) => {
+        const file = feedShardPath(id);
+        const sub = await readShardJson(file, `订阅分片 ${id}`);
+        return sub.id === id ? sub : { ...sub, id };
+      })),
+      Promise.all(Array.from({ length: ARTICLE_SHARD_COUNT }, (_, index) => (
+        readShardJson(articleShardPath(index), `文章分片 b${index}`, { optional: true })
+      ))),
+      Promise.all(Array.from({ length: AI_SHARD_COUNT }, (_, index) => (
+        readShardJson(aiShardPath(index), `AI 分片 b${index}`, { optional: true })
+      ))),
+    ]);
+    this.data.subscriptions = feeds;
+    this.data.articles = {};
+    for (const bucket of articleBuckets) Object.assign(this.data.articles, bucket);
+    this.data.ai = {};
+    for (const bucket of aiBuckets) Object.assign(this.data.ai, bucket);
+  }
+
+  /** 旧格式 → 分片：先留一份旧格式全文备份，再把所有分片与状态写一遍。 */
+  async migrateLegacyFile(raw) {
+    const dir = dirname(this.path);
+    // ★ 迁移前**必须**留一份旧格式完整备份：旧版插件只认 data.json，回退的唯一办法
+    //   就是把这份改名回 data.json（README「你的数据在哪」）。命名沿用 `.bak-`，
+    //   这样 pruneBackups 按「保留最近 5 份」统一清理，不会无限攒。
+    try {
+      const legacyCopy = join(dir, `${basename(this.path)}.bak-pre-shard-${stamp()}`);
+      await writeFile(legacyCopy, raw, { encoding: 'utf8', mode: 0o600 });
+      this.logger?.info?.(
+        `dsh-npie-reader: 旧版数据已迁移为分片格式；旧格式全文备份在 ${legacyCopy}（回退旧版时把它改名回 data.json 即可）`,
+      );
+    } catch (error) {
+      // 备份失败不挡迁移：flush() 里的 backupDaily 还会留一份当天的
+      this.logger?.warn?.('dsh-npie-reader: 迁移前备份旧数据失败（继续迁移）：%s', String(error?.message ?? error));
+    }
+    this.markAllDirty();
+    await this.flush();
+  }
+
+  /** 所有分片都标脏（迁移 / 测试用）。 */
+  markAllDirty() {
+    this.dirty.state = true;
+    for (const sub of this.data.subscriptions) {
+      if (sub && typeof sub.id === 'string') this.dirty.feeds.add(sub.id);
+    }
+    for (const key of Object.keys(this.data.articles)) this.dirty.articles.add(articleShardIndex(key));
+    for (const key of Object.keys(this.data.ai)) this.dirty.ai.add(aiShardIndex(key));
+  }
+
+  /**
+   * 写进 `data.json` 的那份文档：大块（subscriptions / articles / ai）不进状态文件，
+   * 只留订阅 id 顺序（读盘时按它找 feeds 分片）。
+   */
+  stateDocument() {
+    const { subscriptions, articles, ai, ...rest } = this.data;
+    return { ...rest, subscriptionIds: subscriptions.map((sub) => sub.id) };
+  }
+
+  /** Schedule a debounced atomic save (500 ms). 默认只标**状态**那一块脏。 */
   touch() {
+    this.dirty.state = true;
+    this.armSave();
+  }
+
+  /**
+   * 标「某个订阅的分片」脏。
+   *
+   * ★ 直接改 `store.data.subscriptions[i]` 的代码（service.js 的 refresh /
+   *   backfill / updateSubscription）必须调这个，不能调 `touch()` —— `touch()`
+   *   只写 data.json，订阅正文在 feeds 分片里，不标脏这次修改就不落盘。
+   */
+  touchFeed(id) {
+    if (typeof id !== 'string' || id === '') {
+      this.touch();
+      return;
+    }
+    this.dirty.feeds.add(id);
+    this.armSave();
+  }
+
+  armSave() {
     if (this.saveTimer !== undefined) return;
     this.saveTimer = setTimeout(() => {
       this.saveTimer = undefined;
@@ -383,12 +580,16 @@ export class RssStore {
   }
 
   /**
-   * Write the document through a temp file + rename, serialized.
+   * Write dirty shards (feeds / article buckets / AI buckets), then the state
+   * document through a temp file + rename, serialized.
    *
    * ★ 读不出来时**一律不写**（见 `this.corrupt`）。这条闸门必须在这里、而不是在
    *   调用方：`flush()` 有三个入口（去抖 `touch()`、`dispose()`、`reset()`），
    *   把闸门放在调用方等于要维护三份判定 —— 漏掉任何一个，用户的数据就没了。
    *   放在这里，`dispose()` 天然安全：它照样被调用、照样什么都不做。
+   * ★ 0.97.0：只有脏分片才写；没有脏数据就不写盘（`flush()` 不再必然产生一次写）。
+   *   这同时修掉了「`touch()` 去抖后再 `await flush()` ⇒ 500 ms 后又写一遍」的双写：
+   *   那次迟到的 flush 已经没有脏数据，直接返回。
    */
   async flush() {
     // ★ 没加载完就不许写：此刻 `this.data` 是构造函数的 `defaults()`，写出去就是
@@ -407,11 +608,21 @@ export class RssStore {
       );
       return;
     }
+    // 既然这次 flush 会把当前所有脏数据写下去，挂着的去抖计时器就没有意义了。
+    if (this.saveTimer !== undefined) {
+      clearTimeout(this.saveTimer);
+      this.saveTimer = undefined;
+    }
     this.saving = this.saving.catch(() => {}).then(async () => {
+      const dirty = this.drainDirty();
+      if (dirtyIsEmpty(dirty)) return;
       try {
         // ★ 磁盘满 / 没权限时抛的是 `ENOSPC: no space left on device, write`。
         //   过一遍 `guardFs` 之后，日志和（经路由层转发到界面的）文案都是人话。
         await guardFs(async () => {
+          // 顺序：先分片，后状态（状态里的 subscriptionIds 不能指向还没写的 feeds 分片）。
+          await this.writeShards(dirty);
+          if (!dirty.state) return;
           await mkdir(dirname(this.path), { recursive: true });
           // ★ 写之前把**上一份真实数据**留一份滚动备份（每天至多一份）。
           //
@@ -429,15 +640,70 @@ export class RssStore {
             this.logger?.warn?.('dsh-npie-reader: 滚动备份失败（继续保存）：%s', String(error));
           });
           const temp = `${this.path}.${process.pid}.tmp`;
-          await writeFile(temp, JSON.stringify(this.data), { encoding: 'utf8', mode: 0o600 });
+          await writeFile(temp, JSON.stringify(this.stateDocument()), { encoding: 'utf8', mode: 0o600 });
           await rename(temp, this.path);
         }, '阅读进度和设置');
       } catch (error) {
+        // 写失败：把脏标记放回去，下一次 flush 会重试（否则这次改动静默丢失）。
+        this.restoreDirty(dirty);
         this.logger?.warn?.('dsh-npie-reader: 保存数据失败：%s', error?.message ?? String(error));
         throw error;
       }
     });
     return this.saving;
+  }
+
+  /** 取出并清空脏标记。 */
+  drainDirty() {
+    const dirty = this.dirty;
+    this.dirty = emptyDirty();
+    return dirty;
+  }
+
+  /** 写失败时把这次没写成的脏标记还回去（与期间新产生的脏标记合并）。 */
+  restoreDirty(dirty) {
+    if (dirty.state) this.dirty.state = true;
+    for (const id of dirty.feeds) this.dirty.feeds.add(id);
+    for (const id of dirty.removed) this.dirty.removed.add(id);
+    for (const bucket of dirty.articles) this.dirty.articles.add(bucket);
+    for (const bucket of dirty.ai) this.dirty.ai.add(bucket);
+  }
+
+  /**
+   * 写脏分片。调用方已保证 `loaded && !corrupt`。
+   *
+   * ★ 订阅分片：先删退订的、再写脏的；文件里的订阅对象是整份替换的，所以
+   *   `refresh` 改一条 source 也只重写它自己那一份（最大一份 ≈ 3 MB，而此前
+   *   是 11 MB 全量重写）。
+   * ★ 桶：把内存里属于这个桶的键重新挑出来整桶写（桶内删除也会一并落盘）。
+   */
+  async writeShards(dirty) {
+    const feedsDirty = dirty.feeds.size > 0 || dirty.removed.size > 0;
+    if (feedsDirty) await mkdir(join(this.shardRoot, 'feeds'), { recursive: true });
+    for (const id of dirty.removed) {
+      if (!dirty.feeds.has(id)) await rm(feedShardPath(id), { force: true });
+    }
+    if (dirty.feeds.size > 0) {
+      const byId = new Map();
+      for (const sub of this.data.subscriptions) byId.set(sub.id, sub);
+      for (const id of dirty.feeds) {
+        const sub = byId.get(id);
+        if (sub === undefined) await rm(feedShardPath(id), { force: true });
+        else await atomicWriteJson(feedShardPath(id), sub);
+      }
+    }
+    if (dirty.articles.size > 0) {
+      await mkdir(join(this.shardRoot, 'articles'), { recursive: true });
+      for (const bucket of dirty.articles) {
+        await atomicWriteJson(articleShardPath(bucket), pickBucket(this.data.articles, articleShardIndex, bucket));
+      }
+    }
+    if (dirty.ai.size > 0) {
+      await mkdir(join(this.shardRoot, 'ai'), { recursive: true });
+      for (const bucket of dirty.ai) {
+        await atomicWriteJson(aiShardPath(bucket), pickBucket(this.data.ai, aiShardIndex, bucket));
+      }
+    }
   }
 
   async dispose() {
@@ -528,6 +794,7 @@ export class RssStore {
     const recentIndex = this.data.recent.indexOf(article.key);
     if (recentIndex !== -1) this.data.recent.splice(recentIndex, 1);
     this.data.recent.push(article.key);
+    this.dirty.articles.add(articleShardIndex(article.key));
     this.trimArticles();
     this.touch();
     return existing;
@@ -545,6 +812,8 @@ export class RssStore {
     for (const key of byFetch.slice(MAX_ARTICLE_BODIES)) {
       if (pinned.has(key)) continue;
       delete this.data.articles[key];
+      // 删掉的条目所在桶也要重写，否则磁盘上的桶里还留着它（重启后复活）。
+      this.dirty.articles.add(articleShardIndex(key));
     }
     this.data.recent = this.data.recent.filter((key) => this.data.articles[key] !== undefined || pinned.has(key));
     this.touch();
@@ -556,7 +825,9 @@ export class RssStore {
     const record = this.data.ai[key] ?? {};
     record[kind] = version;
     this.data.ai[key] = record;
-    this.touch();
+    // 译文只动它所在的那个桶：AI 版本与 state/feeds 无关，不必多写 data.json。
+    this.dirty.ai.add(aiShardIndex(key));
+    this.armSave();
   }
 
   getAiVersion(key, kind) {
@@ -567,13 +838,20 @@ export class RssStore {
 
   addSubscription(sub) {
     this.data.subscriptions.push(sub);
+    this.dirty.feeds.add(sub.id);
     this.touch();
   }
 
   removeSubscription(id) {
     const before = this.data.subscriptions.length;
     this.data.subscriptions = this.data.subscriptions.filter((sub) => sub.id !== id);
-    this.touch();
+    if (this.data.subscriptions.length !== before) {
+      // 退订要把分片文件也删掉：留着的话下次 `addSubscription` 同 id 的订阅会先
+      // 读到旧文件；而且退订后正文还躺在磁盘上，用户以为删干净了。
+      this.dirty.feeds.delete(id);
+      this.dirty.removed.add(id);
+      this.touch();
+    }
     return this.data.subscriptions.length !== before;
   }
 
@@ -649,13 +927,16 @@ export class RssStore {
    *   拒绝写，`reset()` 变成一个静默无效的空操作 —— 那比不给这个按钮更糟。
    */
   async reset() {
-    const backup = await backupBeforeOverwrite(this.path).catch((error) => {
+    const backup = await this.backupForReset().catch((error) => {
       this.logger?.warn?.('dsh-npie-reader: 重置前备份失败（继续）：%s', String(error));
       return undefined;
     });
     if (backup !== undefined) {
       this.logger?.info?.(`dsh-npie-reader: 重置前已把原数据备份到 ${backup}`);
     }
+    // 分片目录也要清掉：否则旧订阅正文 / 文章 / 译文会在新状态（空的订阅列表）下
+    // 变成永远没人删的孤儿文件。
+    await rm(this.shardRoot, { recursive: true, force: true }).catch(() => {});
     this.data = defaults();
     this.corrupt = false;
     this.corruptReason = '';
@@ -663,9 +944,101 @@ export class RssStore {
     // reset 是用户明确要求「重来」，它要写的正是默认值 ⇒ 必须放行，
     // 否则刚加的那道 `!loaded` 闸门会把它变成静默空操作。
     this.loaded = true;
+    this.dirty = emptyDirty();
+    this.dirty.state = true;
     await this.flush();
     return backup;
   }
+
+  /**
+   * 重置前的完整备份：写一份**旧格式**（含 subscriptions / articles / ai）的单文件
+   * `data.json.bak-<stamp>`。
+   *
+   * ★ 为什么不逐个 copy 分片：`.bak-` 文件会被 `pruneBackups` 按「保留最近 5 份」清理；
+   *   复制整个分片目录的话，那份备份不在清理名单里，会永久堆积。单文件旧格式还能被
+   *   旧版插件直接读（改名回 data.json 即回滚）。
+   */
+  async backupForReset() {
+    try {
+      await access(this.path);
+    } catch {
+      return undefined;
+    }
+    const to = join(dirname(this.path), `${basename(this.path)}.bak-${stamp()}`);
+    if (this.corrupt) {
+      // 读不出来时内存里是 defaults；能留的只有磁盘上那份坏文件本身。
+      await copyFile(this.path, to);
+      return to;
+    }
+    const document = this.stateDocument();
+    delete document.subscriptionIds;
+    document.subscriptions = this.data.subscriptions;
+    document.articles = this.data.articles;
+    document.ai = this.data.ai;
+    await writeFile(to, JSON.stringify(document), { encoding: 'utf8', mode: 0o600 });
+    return to;
+  }
+}
+
+/** 脏分片集合（0.97.0）。`removed` = 已退订、待删文件的订阅 id。 */
+function emptyDirty() {
+  return { state: false, feeds: new Set(), removed: new Set(), articles: new Set(), ai: new Set() };
+}
+
+function dirtyIsEmpty(dirty) {
+  return !dirty.state && dirty.feeds.size === 0 && dirty.removed.size === 0 && dirty.articles.size === 0 && dirty.ai.size === 0;
+}
+
+/** 从整张表里挑出属于某个桶的键值对（桶文件只存这一桶）。 */
+function pickBucket(map, indexOf, bucket) {
+  const picked = {};
+  for (const key of Object.keys(map)) {
+    if (indexOf(key) === bucket) picked[key] = map[key];
+  }
+  return picked;
+}
+
+/** 原子写一份 JSON 分片：临时文件 + rename，600 权限，与其他数据文件口径一致。 */
+async function atomicWriteJson(target, value) {
+  const temp = `${target}.${process.pid}.tmp`;
+  await writeFile(temp, JSON.stringify(value), { encoding: 'utf8', mode: 0o600 });
+  await rename(temp, target);
+}
+
+/** 分片读取错误（`code: 'ESHARD'`，故意不是 ENOENT：load 的 catch 靠它区分「新用户」与「损坏」）。 */
+function shardError(file, message) {
+  const error = new Error(`${message}（${file}）`);
+  error.code = 'ESHARD';
+  error.shard = file;
+  return error;
+}
+
+/**
+ * 读一份分片 JSON。
+ *
+ * @param {string} file - 分片绝对路径。
+ * @param {string} what - 报错文案里用的中文名（订阅分片 / 文章分片…）。
+ * @param {{ optional?: boolean }} [options] - `optional: true` 时文件不存在返回 `{}`
+ *   （桶文件首次写入前本来就不存在）；订阅分片**不能** optional —— 状态里列了
+ *   这个 id 却没有文件，是数据丢失，要按损坏处理、拒绝覆盖。
+ */
+async function readShardJson(file, what, { optional = false } = {}) {
+  let raw;
+  try {
+    raw = await readFile(file, 'utf8');
+  } catch (error) {
+    if (error?.code === 'ENOENT' && optional) return {};
+    if (error?.code === 'ENOENT') throw shardError(file, `${what} 文件缺失`);
+    throw shardError(file, `${what} 读不出来：${error?.message ?? error}`);
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    throw shardError(file, `${what} 损坏：${error?.message ?? error}`);
+  }
+  if (!isPlainObject(parsed)) throw shardError(file, `${what} 不是对象`);
+  return parsed;
 }
 
 /** 备份文件名里用的时间戳：`2026-10-09T16-40-12`（冒号在部分文件系统上不合法）。 */
@@ -747,31 +1120,24 @@ async function findDataTrace(path) {
     .filter((name) => name.startsWith(base) && (name.includes('.bak-') || name.includes('.corrupt-')))
     .sort()
     .pop();
-  return hit;
+  if (hit !== undefined) return hit;
+  // 0.97.0 起数据还在分片目录里：data.json 被删但 data/ 还在，同样是「用过很久的用户」。
+  try {
+    const shard = await stat(join(dir, SHARD_ROOT_NAME));
+    if (shard.isDirectory()) return `${SHARD_ROOT_NAME}/`;
+  } catch {
+    // 分片目录也不存在 ⇒ 确实没有痕迹
+  }
+  return undefined;
 }
 
 /**
- * 覆盖之前留一份备份 `data.json.bak-<时间戳>`。
- *
- * 与 `quarantineCopy` 的区别是**不做幂等判断**：`reset()` 是用户主动按的，每次按
- * 都该有一份对应时刻的快照（上次 reset 之后用户可能又读了很多东西）。
- *
- * @returns 备份路径；源文件不存在时 undefined。
+ * Remove all plugin data: the state file and every shard directory
+ * (used by the reset-to-factory tool path).
  */
-async function backupBeforeOverwrite(path) {
-  try {
-    await access(path);
-  } catch {
-    return undefined;
-  }
-  const to = join(dirname(path), `${basename(path)}.bak-${stamp()}`);
-  await copyFile(path, to);
-  return to;
-}
-
-/** Remove the data file entirely (used by the reset-to-factory tool path). */
 export async function deleteDataFile() {
   await rm(dataFilePath(), { force: true });
+  await rm(shardRootDir(), { recursive: true, force: true });
 }
 
 export { defaults as defaultData, MAX_ARTICLE_BODIES, MAX_HIDDEN_IDS };
