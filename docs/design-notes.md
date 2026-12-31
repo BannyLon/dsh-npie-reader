@@ -37,6 +37,25 @@
   改为带 `refresh-cw` 图标的描边 `.npr-src-btn`（未生成时实心主色，文案「生成书单」），
   `.npr-src-mini` 只留给标题行的「解除授权」。守卫见 `test/book-sources-ui.test.mjs`
   的「电子书源：两个独立书源各自成卡」「第二步每一行的生成按钮必须是明显的按钮」。
+  同日三次调整（用户：「设置项里的其它设置页，按照电子书的这套美化标准，把不合理的都
+  统一下」）：① 先把各屏共用的控件抽成一组真正有规则的类 —— `.npr-set-row` /
+  `.npr-set-stack` / `.npr-set-btn`（32 高 / 圆角 10 / 只有 `is-primary` 是强调色实心）/
+  `.npr-set-flash`（`.is-bad` 失败）/ `.npr-set-more` / `.npr-set-empty`。**根因**：这些类
+  在注释里被引用过，CSS 里从没定义，组件一旦用了就会落回 PANEL_CSS 的裸按钮
+  （`width:100%`、浏览器原生样式）；`check-classes` 只认 `.npr-` token，被注释骗过去了 ——
+  新守卫改为先剥注释再查；② 订阅管理：「我的订阅」抬头三颗动作改横向贴右并统一
+  `.npr-set-btn`（添加订阅唯一实心），「转 RSS 服务」拆掉旧 `.npr-service` 灰盒改用
+  `.npr-set-row` + `.npr-set-field` + `.npr-set-btn` + `.npr-set-flash` + `.npr-set-more`，
+  搜索框 42→36、选择当前结果改 26 高描边小按钮、头像改用设置页凹面令牌、批量条 / 编辑
+  弹窗全部回到设置页纸色与字段（`--npr-bg` / `--npr-set-line` / `--npr-set-radius-ctl`），
+  长解释收进 `<details>`；③ 字幕与识别：云端 Key 的原生「保存」按钮改为 `.npr-set-row`
+  里的 `.npr-set-btn`（填了 Key 才实心），接口地址与模型名拆成 `.npr-set-stack` 的两个
+  字段，环境清单改凹面 + 发丝边；朗读：保存 / 试听从 34 高 / 圆角 8 / 墨色实心改为与
+  `.npr-set-btn` 同刻度（32 / 圆角 10 / 强调色），禁用 0.5；快捷提示词：抬头动作回到右上
+  （`.npr-settings-source-head`）、行内图标 30×30、新增与空态用通用类；OPML：按钮全走
+  `.npr-set-btn`、地址与按钮同一行、导入所选在选中后实心、反馈走 `.npr-set-flash`；
+  关于：链接由两列网格改为按内容定宽（单个链接不再只占半张卡）。守卫：
+  `test/settings-unify.test.mjs`（含反向对照与「去注释后查样式」）。
 
 - ★ **听书高亮跑到声音前面 / 设置里换了声音继续播旧音色**（0.94.0）。
   现象：用户反馈（2026-12-29）电子书「听本节」的本机语音高亮比声音快；随后设置页把

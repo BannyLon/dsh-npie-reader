@@ -49,13 +49,13 @@ export function PromptManager({ notify, startAdding = false, scope = 'article' }
   return <div className="npr-prompt-manager">
     <div className="npr-settings-card-head npr-settings-source-head">
       <div><h3>{meta.heading}</h3><p>{meta.intro}</p></div>
-      <button type="button" className="npr-prompt-add" disabled={items.length >= MAX_PROMPTS} onClick={() => setEditing({ title: '', body: '' })}><Icon name="plus" size={15} />新增</button>
+      <button type="button" className="npr-set-btn" disabled={items.length >= MAX_PROMPTS} onClick={() => setEditing({ title: '', body: '' })}><Icon name="plus" size={15} />新增</button>
     </div>
     <div className="npr-prompt-list">{items.map(item => <div className="npr-prompt-row" key={item.id}>
       <div><strong>{item.title}</strong><span>{item.body}</span></div>
       <button type="button" aria-label={`编辑 ${item.title}`} onClick={() => setEditing(item)}><Icon name="pencil" size={15} /></button>
       <button type="button" aria-label={`删除 ${item.title}`} onClick={() => { persist(items.filter(prompt => prompt.id !== item.id)); notify('提示词已删除'); }}><Icon name="trash-2" size={15} /></button>
-    </div>)}{!items.length && <p>还没有快捷提示词。</p>}</div>
+    </div>)}{!items.length && <p className="npr-set-empty">还没有快捷提示词。</p>}</div>
     {editing && <div className="npr-subscription-editor-backdrop" onClick={() => setEditing(null)}>
       <form className="npr-subscription-editor" role="dialog" aria-modal="true" aria-label={editing.id ? '编辑提示词' : '新增提示词'} onClick={event => event.stopPropagation()} onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); setEditing(null); } }} onSubmit={event => { event.preventDefault(); save(); }}>
         <div><strong>{editing.id ? '编辑提示词' : '新增提示词'}</strong><button type="button" aria-label="关闭" onClick={() => setEditing(null)}><Icon name="x" size={16} /></button></div>

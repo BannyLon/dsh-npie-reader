@@ -420,7 +420,6 @@ const PANEL_CSS = `.npr-root{--npr-bg:var(--dsw-alias-bg-base);--npr-bg-2:var(--
 .npr-btn{font:inherit;font-size:13px;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-2);border:.5px solid var(--dsw-alias-border-l2);border-radius:8px;padding:5px 10px;cursor:pointer;display:inline-flex;align-items:center;gap:5px;text-decoration:none}
 .npr-btn:hover{background:var(--npr-hover)}
 .npr-btn:disabled{opacity:.5;cursor:default}
-.npr-row{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap}
 .npr-dialog-backdrop{position:fixed;inset:0;background:var(--npr-scrim);display:flex;align-items:center;justify-content:center;z-index:57}
 .npr-dialog{background:var(--npr-surface);border:.5px solid var(--dsw-alias-border-l2);border-radius:14px;padding:18px;width:min(480px,92vw);max-height:86vh;overflow-y:auto;display:flex;flex-direction:column;gap:10px;color:var(--dsw-alias-label-primary)}
 .npr-dialog h3{margin:0;font-size:15px}
@@ -460,20 +459,8 @@ const PANEL_CSS = `.npr-root{--npr-bg:var(--dsw-alias-bg-base);--npr-bg-2:var(--
 .npr-discover-foot a{color:inherit;text-decoration:underline;text-underline-offset:2px}
 .npr-discover-message{width:100%;padding:4px 0;color:var(--dsw-alias-label-primary);font-size:12px}
 .npr-discover-head-actions{display:flex;align-items:center;gap:6px;flex:none}
-/* 「转 RSS 服务」配置块。2026-10-08 从探索页的「添加信息源」表单里搬到这里命名空间下，
-   因为它现在挂在设置页的「订阅管理」里，不再属于探索页。 */
-.npr-service{margin-top:10px;padding:10px 12px;border-radius:9px;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-secondary)}
-.npr-service-lead{margin:0 0 8px;font-size:11px;line-height:1.65}
-.npr-service-row{display:flex;gap:8px;align-items:center}
-.npr-service-row input{flex:1;min-width:0}
-.npr-service-row button{flex:none;height:30px;padding:0 12px;border:.5px solid var(--dsw-alias-border-l2);border-radius:7px;background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;cursor:pointer}
-.npr-service-row button:hover:not(:disabled){background:var(--npr-hover)}
-.npr-service-row button:disabled{opacity:.45;cursor:default}
-.npr-service-probe{margin-top:8px;font-size:11px;line-height:1.6}
-.npr-service-probe.is-unreachable{color:var(--dsw-alias-state-error-primary)}
-.npr-service-note{margin:8px 0 0;font-size:11px;line-height:1.65}
-.npr-service-note code{padding:1px 4px;border-radius:4px;background:var(--dsw-alias-bg-base);font-size:11px}
-.npr-service-note .npr-linkish{margin-left:8px}
+/* 「转 RSS 服务」配置块 2026-12-31 迁出：改用设置页通用的 .npr-set-field / .npr-set-btn /
+   .npr-set-flash（见 refinements.css 的「设置页共用控件」），这里不再保留旧 service 规则。 */
 .npr-linkish{border:0;background:transparent;padding:0;color:var(--npr-accent-strong);font:inherit;font-size:11px;text-decoration:underline;text-underline-offset:2px;cursor:pointer}
 .npr-discover-provenance{display:flex;align-items:flex-start;gap:6px;padding:2px 0 8px;color:var(--dsw-alias-label-tertiary);font-size:11px;line-height:1.55}
 .npr-discover-provenance svg{width:14px;height:14px;flex:none;margin-top:1px}

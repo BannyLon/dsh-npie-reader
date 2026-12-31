@@ -50,26 +50,34 @@ export function OpmlImport({ api, onDone, onCancel }) {
       });
     }} />
     <textarea aria-label="OPML 内容" placeholder="粘贴 OPML，或选择文件" rows={4} value={xml} onChange={(e) => { setXml(e.target.value); reset(); }} />
-    <button type="button" className="npr-btn" disabled={!xml.trim()} onClick={() => void inspect({ xml })}>预览内容</button>
-    <input aria-label="OPML 地址" placeholder="https://example.org/subscriptions.opml" value={url} onChange={(e) => { setUrl(e.target.value); reset(); }} />
-    <button type="button" className="npr-btn" disabled={!url.trim()} onClick={() => void inspect({ url: url.trim() })}>从地址预览</button>
+    <div className="npr-set-row">
+      <button type="button" className="npr-set-btn" disabled={!xml.trim()} onClick={() => void inspect({ xml })}>预览内容</button>
+    </div>
+    <div className="npr-set-row">
+      <span className="npr-set-field">
+        <input aria-label="OPML 地址" placeholder="https://example.org/subscriptions.opml" value={url} onChange={(e) => { setUrl(e.target.value); reset(); }} />
+      </span>
+      <button type="button" className="npr-set-btn" disabled={!url.trim()} onClick={() => void inspect({ url: url.trim() })}>从地址预览</button>
+    </div>
     {preview && <>
       <input aria-label="筛选导入订阅" placeholder="筛选名称、分组、地址" value={query} onChange={(e) => setQuery(e.target.value)} />
-      <div className="npr-row">
-        <button type="button" className="npr-btn" onClick={() => setSelected(visible.filter((entry) => !entry.duplicate).map((entry) => entry.url))}>选择筛选结果</button>
-        <button type="button" className="npr-btn" onClick={() => setSelected([])}>清空选择</button>
+      <div className="npr-set-row">
+        <button type="button" className="npr-set-btn" onClick={() => setSelected(visible.filter((entry) => !entry.duplicate).map((entry) => entry.url))}>选择筛选结果</button>
+        <button type="button" className="npr-set-btn" onClick={() => setSelected([])}>清空选择</button>
       </div>
       <div className="npr-opml-results">{visible.map((entry) => <label key={entry.url}>
         <input type="checkbox" disabled={entry.duplicate} checked={selected.includes(entry.url)} onChange={(e) => setSelected(e.target.checked ? [...selected,entry.url] : selected.filter((url) => url !== entry.url))} />
         {entry.name || entry.url} {entry.group && ` · ${entry.group}`} {entry.duplicate && '（已订阅）'}
       </label>)}</div>
-      <button type="button" className="npr-btn" disabled={!selected.length} onClick={() => void run(async () => {
-        const result = await api.opmlImport(preview.xml, selected);
-        setMessage(`已导入 ${result.added} 项，跳过 ${result.skipped} 项。进入频道后会自动获取文章。`);
-        reset(); await onDone();
-      })}>导入所选（{selected.length}）</button>
+      <div className="npr-set-row">
+        <button type="button" className={`npr-set-btn${selected.length ? ' is-primary' : ''}`} disabled={!selected.length} onClick={() => void run(async () => {
+          const result = await api.opmlImport(preview.xml, selected);
+          setMessage(`已导入 ${result.added} 项，跳过 ${result.skipped} 项。进入频道后会自动获取文章。`);
+          reset(); await onDone();
+        })}>导入所选（{selected.length}）</button>
+      </div>
     </>}
     {busy && <div role="status">处理中…</div>}
-    {message && <div role="status">{message}</div>}
+    {message && <p className="npr-set-flash" role="status">{message}</p>}
   </fieldset>;
 }

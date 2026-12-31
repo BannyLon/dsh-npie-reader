@@ -191,13 +191,19 @@ export function CaptionSettings({ api, settings, onChange, notify }) {
                 : '只保存在本机的插件设置里，界面上不会回显完整值。'}
             </p>
           </div>
-          <span className="npr-set-field">
-            <input type="password" aria-label="云端识别的 API Key" placeholder={info?.cloud?.configured ? '已配置（留空 = 不修改）' : '粘贴 Key'}
-              value={keyDraft} onChange={(event) => setKeyDraft(event.target.value)} autoComplete="off" spellCheck={false} />
-            <button type="button" disabled={busy || keyDraft.trim() === ''} onClick={() => void saveKey()}>
+          <div className="npr-set-row">
+            <span className="npr-set-field">
+              <input type="password" aria-label="云端识别的 API Key" placeholder={info?.cloud?.configured ? '已配置（留空 = 不修改）' : '粘贴 Key'}
+                value={keyDraft} onChange={(event) => setKeyDraft(event.target.value)} autoComplete="off" spellCheck={false} />
+            </span>
+            {/* ★ 2026-12-31：原先按钮塞在 `.npr-set-field` 里，没有类名 ⇒ 落回浏览器原生
+                小按钮，还换到输入框下一行。现在与设置页其他输入行同一组 `.npr-set-row`，
+                按钮用 `.npr-set-btn`（填了 Key 才是实心主色）。 */}
+            <button type="button" className={`npr-set-btn${keyDraft.trim() !== '' ? ' is-primary' : ''}`}
+              disabled={busy || keyDraft.trim() === ''} onClick={() => void saveKey()}>
               {busy ? '保存中…' : '保存'}
             </button>
-          </span>
+          </div>
         </div>
 
         {provider === 'custom' || provider === 'siliconflow' ? (
@@ -206,12 +212,16 @@ export function CaptionSettings({ api, settings, onChange, notify }) {
               <h4>接口地址与模型名</h4>
               <p>留空就用服务商的预设。自建服务填到 <code>/v1</code> 为止（例如 http://localhost:8080/v1）。</p>
             </div>
-            <span className="npr-set-field">
-              <input aria-label="云端识别接口地址" placeholder={info?.cloud?.base || 'https://…/v1'}
-                value={settings.asrBaseUrl ?? ''} onChange={(event) => onChange({ asrBaseUrl: event.target.value })} />
-              <input aria-label="云端识别模型名" placeholder={info?.cloud?.model || 'whisper-1'}
-                value={settings.asrModel ?? ''} onChange={(event) => onChange({ asrModel: event.target.value })} />
-            </span>
+            <div className="npr-set-stack">
+              <span className="npr-set-field">
+                <input aria-label="云端识别接口地址" placeholder={info?.cloud?.base || 'https://…/v1'}
+                  value={settings.asrBaseUrl ?? ''} onChange={(event) => onChange({ asrBaseUrl: event.target.value })} />
+              </span>
+              <span className="npr-set-field">
+                <input aria-label="云端识别模型名" placeholder={info?.cloud?.model || 'whisper-1'}
+                  value={settings.asrModel ?? ''} onChange={(event) => onChange({ asrModel: event.target.value })} />
+              </span>
+            </div>
           </div>
         ) : null}
 
