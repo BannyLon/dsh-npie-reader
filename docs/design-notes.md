@@ -72,6 +72,18 @@
   `.npr-speech-engine` / `.npr-speech-guide` / `.npr-speech-toggle-note` 规则一并删除。
   守卫：`test/speech-prefs.test.mjs` 的「分成朗读偏好 + 本地 / 云端 + 多音字」「本地块
   系统语音与 NeuTTS 同级、部署说明始终可见」「云端块两家同级」与胶囊断言（含反向对照）。
+  同日五次调整（用户截图：「书架里的搜索输入框存在严重的问题」）：书架页输入搜索词后，
+  第一行「搜索框 │ 全部来源」里的输入框被压成 34px 的小方块（只剩原生清除按钮），
+  旁边多出「筛选：… ✕」的 chip。根因：`.npr-lib-querychip` 紧跟 `.npr-lib-search`
+  同处 `.npr-lib-row`；输入框是 `flex: 1 1 0`（basis 0，只分剩余空间），分类下拉
+  `flex: 0 0 auto` 且 `max-width: 176px`，320px 侧栏扣掉下拉与 gap 后只剩约 100px；
+  chip（`max-width: 46%`、按内容定宽）一出现加入争抢，输入框归零。
+  修法：chip 移出第一行，成为 `.npr-lib-controls` 的直接子项、单独占一行（有词才渲染，
+  28px 高、`align-self: flex-start`、`width: auto`、`max-width: 100%`），第一行恒为
+  「搜索框 │ 分类」，无搜索时布局不变。守卫：`test/library-app.test.mjs` 判据 ⑨ 禁止
+  chip 出现在任一 `.npr-lib-row`、反向对照 ⑩ 把 chip 塞回第一行必须判红，并断言
+  `.npr-lib-querychip` 的 align-self / width / max-width；真 Chrome 量测（320 侧栏：
+  无搜索时搜索框 116px，修复后搜索态仍为 116px，chip 独占一行 74×28）。
 
 - ★ **听书高亮跑到声音前面 / 设置里换了声音继续播旧音色**（0.94.0）。
   现象：用户反馈（2026-12-29）电子书「听本节」的本机语音高亮比声音快；随后设置页把
