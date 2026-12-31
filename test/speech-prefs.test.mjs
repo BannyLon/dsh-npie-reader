@@ -303,9 +303,56 @@ describe('0.76.2 · 朗读屏版式：分组、复用控件、危险动作分级
     assert.doesNotMatch(settings, /className="npr-service"/, '灰盒回来了：整块又变成卡片里的卡片');
   });
 
-  it('拆成三组：云端语音 / 朗读偏好 / 念准多音字', () => {
-    const groups = settings.match(/className="npr-set-group"/g) ?? [];
-    assert.equal(groups.length, 3, '分组数量变了 —— 一件事一组是这版的全部主张');
+  it('★ 2026-12-31：分成「朗读偏好」+ 本地 / 云端两大块 + 「念准多音字」', () => {
+    assert.match(settings, /<h3>朗读偏好<\/h3>/);
+    assert.match(settings, /<h3>念准多音字<\/h3>/);
+    assert.match(settings, /<h4>本地<\/h4>/);
+    assert.match(settings, /<h4>云端<\/h4>/);
+    // 两大块各用一次书源页同款 `.npr-src-step` 抬头（不是旧的 .npr-set-group 微标）
+    assert.equal((settings.match(/className="npr-src-step"/g) ?? []).length, 2, '本地 / 云端应各一块');
+    assert.equal(/npr-set-group/.test(settings), false, '旧的分组微标不该再残留');
+    const cards = settings.match(/className="npr-settings-card npr-src-source npr-speech-source"/g) ?? [];
+    assert.equal(cards.length, 4, '本地两张（系统语音 / 本地 NeuTTS）+ 云端两张（硅基流动 / 小米 MiMo）');
+    for (const title of ['系统语音', '本地 NeuTTS', '硅基流动', '小米 MiMo']) {
+      assert.ok(settings.includes(`<h5>${title}</h5>`), `缺少同级源卡标题：${title}`);
+    }
+  });
+
+  it('★ 本地块：系统语音与本地 NeuTTS 同级成卡，NeuTTS 部署说明始终可见', () => {
+    const local = settings.slice(settings.indexOf('<h4>本地</h4>'), settings.indexOf('<h4>云端</h4>'));
+    assert.ok(local.includes('<h5>系统语音</h5>'));
+    assert.ok(local.includes('<h5>本地 NeuTTS</h5>'));
+    // 两张卡是兄弟节点，不把一张嵌进另一张
+    assert.match(local, /<\/section>\s*<section className="npr-settings-card npr-src-source npr-speech-source">/);
+    // ★ 用户反馈「缺少本地 NeuTTS 部署添加的说明」：步骤逐个在这，且逐条渲染成列表
+    for (const must of ['pip install neutts', 'huggingface.co/neuphonic/neutts-mini-1', 'neutts-backbone-q8_0.gguf', 'neutts-decoder-q8_0.gguf', '~/.cache/huggingface/NeuTTS/']) {
+      assert.ok(settings.includes(must), `本地 NeuTTS 部署说明缺了：${must}`);
+    }
+    assert.match(settings, /NEUTTS_STEPS\.map\(/);
+    // 反向对照：不能又塞回 `!neuttsReady` 的条件或 `<details>` 里（装好的机器就看不到了）
+    assert.doesNotMatch(local, /!neuttsReady[\s\S]{0,120}NEUTTS_STEPS/);
+    assert.doesNotMatch(local, /<details[^>]*>[\s\S]{0,120}(怎么部署|pip install neutts)/);
+    // 说明必须在本地块里（不能挪去云端或页尾）
+    assert.ok(settings.indexOf('NEUTTS_STEPS.map') < settings.indexOf('<h4>云端</h4>'));
+  });
+
+  it('★ 云端块：硅基流动与小米 MiMo 同级并列，不把 MiMo 嵌进次级块', () => {
+    const cloud = settings.slice(settings.indexOf('<h4>云端</h4>'));
+    assert.ok(cloud.indexOf('<h5>硅基流动</h5>') > 0);
+    assert.ok(cloud.indexOf('<h5>小米 MiMo</h5>') > cloud.indexOf('<h5>硅基流动</h5>'));
+    // 两家是相邻的两张 `.npr-src-source` 卡（同级），不是一张卡里套两节
+    assert.match(cloud, /<\/section>\s*<section className="npr-settings-card npr-src-source npr-speech-source">[\s\S]{0,400}<h5>小米 MiMo<\/h5>/);
+    const cards = cloud.split('<section className="npr-settings-card npr-src-source npr-speech-source">').slice(1);
+    assert.equal(cards.length, 2, '云端应当正好两张同级卡');
+    for (const card of cards) {
+      // 同级别 = 相同的四件套：状态胶囊 + Key 行 + 保存 + 测 Key
+      assert.match(card, /npr-src-chip/);
+      assert.match(card, /npr-speech-keyrow/);
+      assert.match(card, /npr-speech-save/);
+      assert.match(card, /npr-speech-test/);
+    }
+    // 反向对照：旧写法把 MiMo 包在 `.npr-speech-behavior` 块里（嵌在硅基流动卡内）
+    assert.doesNotMatch(settings, /className="npr-speech-behavior"[\s\S]{0,600}小米 MiMo API Key/);
   });
 
   it('★ 语速用设置页的 .npr-segmented，不再自己画一套（旧类是橙块）', () => {
@@ -325,15 +372,14 @@ describe('0.76.2 · 朗读屏版式：分组、复用控件、危险动作分级
     }
   });
 
-  it('★ 状态圆点只给真状态（.is-on/.is-off），纯说明文字不带点', () => {
-    // 不锚死选择器顺序：要守的是「**凡**为 state 画 ::before 的选择器都带状态类」。
-    // 第一版 CSS 给所有 state 都画了点，截图里「文章 · 电子书共用」前面那枚
-    // 空心点看着像没勾选的单选。
-    const hits = css.match(/[^\n{]*\.npr-speech-state[^\n{]*::before/g) ?? [];
-    assert.ok(hits.length >= 2, `一条 state::before 都没找到（改名了？）实际 ${hits.length}`);
-    for (const hit of hits) {
-      assert.match(hit, /\.is-(on|off)/, `存在无条件的圆点：${hit.trim()}`);
-    }
+  it('★ 状态用书源同款胶囊（.npr-src-chip 的 is-ok / is-todo），旧空心圆点已删', () => {
+    const chips = settings.match(/npr-src-chip \$\{[^}]*\? 'is-ok' : 'is-todo'\}/g) ?? [];
+    assert.equal(chips.length, 4, `四张源卡都要有状态胶囊，实际 ${chips.length}`);
+    // 旧状态圆点（.npr-speech-state 的 ::before）已删干净
+    assert.equal(/npr-speech-state/.test(css), false, '旧的状态圆点样式还在');
+    // 反向对照：新胶囊规则必须在，否则上面「删干净」只是把样式删成空白
+    assert.match(css, /\.npr-src-chip\.is-ok\b/);
+    assert.match(css, /\.npr-src-chip\.is-todo\b/);
   });
 
   it('破坏性动作与链接分级：清空是灰字、hover 才显墨色', () => {

@@ -6,8 +6,9 @@
  *     · `.npr-set-btn` / `.npr-set-row` / `.npr-set-stack` / `.npr-set-flash` /
  *       `.npr-set-more` / `.npr-set-empty` 这组共用类**曾只出现在注释里**（没有真正的
  *       规则），组件却已经在用 —— 一旦删掉注释，按钮会退回 PANEL_CSS 的裸样式；
- *     · 朗读页的主按钮曾与全局按钮不是同一颗（34 高 / 圆角 8 / 墨底），
- *       且被 PANEL_CSS 的 `width: 100%` 兜底影响，必须保留 `width: auto`；
+ *     · 朗读页保留原布局（34 高 / 圆角 8 / 墨色实心主按钮）—— 用户明确说这页的结构与布局
+ *       是合适的，不能跟着别的屏改成 32 高 / 强调色；`width: auto` 仍必须保留（PANEL_CSS
+ *       有 `width: 100%` 兜底）；
  *     · 订阅管理的抬头动作、快捷提示词的「新增」若掉回卡头下方左侧，就失去主次；
  *     · 关于页的链接从两列网格改成按内容定宽，否则单个链接只剩半张卡。
  */
@@ -99,17 +100,20 @@ describe('0.97.0 · 各设置屏统一到同一套控件', () => {
     assert.match('<span className="npr-set-field"><button/></span>', /<span className="npr-set-field">(?:(?!<\/span>)[\s\S])*?<button/, '反向对照正则本身要能命中旧写法');
   });
 
-  it('朗读：保存 / 试听与通用按钮同刻度，主按钮用强调色而不是墨色', () => {
+  it('朗读：恢复原布局（34 高 / 圆角 8 / 墨色实心），不跟着其它页改成强调色', () => {
     const save = ruleOf(css, '.npr-speech .npr-speech-save');
     assert.match(save, /width: auto/);
-    assert.match(save, /height: 32px/);
-    assert.match(save, /border-radius: var\(--npr-set-radius-ctl\)/);
-    assert.match(save, /background: var\(--npr-accent\)/);
-    assert.doesNotMatch(save, /var\(--npr-fg\)/, '朗读主按钮不能再用墨色实心');
+    assert.match(save, /height: 34px/);
+    assert.match(save, /border-radius: 8px/);
+    assert.match(save, /background: var\(--npr-fg\)/);
+    // 反向：上一版统一时改成 32 高 / 强调色，正是用户否决的形态
+    assert.doesNotMatch(save, /height: 32px/);
+    assert.doesNotMatch(save, /background: var\(--npr-accent\)/);
     const test = ruleOf(css, '.npr-speech .npr-speech-test');
     assert.match(test, /width: auto/);
-    assert.match(test, /height: 32px/);
-    assert.match(test, /border-radius: var\(--npr-set-radius-ctl\)/);
+    assert.match(test, /height: 34px/);
+    assert.match(test, /border-radius: 8px/);
+    assert.doesNotMatch(test, /height: 32px/);
     // SpeechSettings 仍在用这些类，删样式不能悄悄绕过
     assert.match(speech, /className="npr-speech-save"/);
     assert.match(speech, /className="npr-speech-test"/);
@@ -153,7 +157,7 @@ describe('0.97.0 · 各设置屏统一到同一套控件', () => {
     const allCss = strip(css) + strip(reader.slice(panelStart, panelEnd));
     // 与 scripts/check-classes.mjs 同一份语义钩子清单：只标区块边界，本来就没有样式
     const hooks = new Set(['npr-settings-sources-card', 'npr-width-options', 'npr-diary-layout', 'npr-diary-nav', 'npr-ct-stack']);
-    for (const [name, source] of [['SettingsPage.jsx', settings], ['CaptionSettings.jsx', captions], ['PromptManager.jsx', prompts], ['OpmlImport.jsx', opml]]) {
+    for (const [name, source] of [['SettingsPage.jsx', settings], ['CaptionSettings.jsx', captions], ['PromptManager.jsx', prompts], ['OpmlImport.jsx', opml], ['SpeechSettings.jsx', speech]]) {
       const classes = new Set();
       for (const m of source.matchAll(/className=(?:"([^"]+)"|\{`([^`]+)`\})/g)) {
         const raw = (m[1] ?? m[2] ?? '').replace(/\$\{[^}]*\}/g, ' ');

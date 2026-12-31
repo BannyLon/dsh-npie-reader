@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { Icon } from './icons.jsx';
 import {
   MIMO_STYLE_PROMPT_MAX, MIMO_VOICES, MIMO_VOICE_DEFAULT, SILICON_VOICES, SPEECH_API_PREFIX,
   SILICON_PRICE_PER_KB, SILICON_VOICE_DEFAULT,
@@ -14,6 +15,20 @@ import { readAutoNext, writeAutoNext } from './ebook-speech.js';
 
 /** 试听用的那句话。两个试听按钮共用一份，免得「测 Key」和「试音色」念的不一样。 */
 const PREVIEW_SENTENCE = '试听一下，2026 年的秋天，AI 让阅读变快了吗？';
+
+/**
+ * 本地 NeuTTS 的部署步骤（2026-12-31 用户反馈：「缺少本地 NeuTTS 部署添加的说明」）。
+ *
+ * ★ 原来这段只在 `!neuttsReady` 时渲染、而且还折叠在 `<details>` 里：
+ *   机器上已经装好的人永远看不到它，刚来的人也只有点开那一行小字才知道。
+ *   现在它挂在「本地 → 本地 NeuTTS」卡片里**始终可见**，装好没装好都能照着重装/迁移。
+ */
+const NEUTTS_STEPS = [
+  <>终端运行 <code>pip install neutts</code>（已装过可跳过）。</>,
+  <>浏览器打开 <code>huggingface.co/neuphonic/neutts-mini-1</code>，点同意条款，只下载 <code>neutts-backbone-q8_0.gguf</code>（54&nbsp;MB）和 <code>neutts-decoder-q8_0.gguf</code>（25&nbsp;MB）。</>,
+  <>把这两个文件放进 <code>~/.cache/huggingface/NeuTTS/</code>（文件夹不存在就新建）。</>,
+  <>回到这里点「重新检测」，再到上方「朗读偏好 → 声音」里选本地 NeuTTS。</>,
+];
 
 /**
  * 「朗读」设置卡（0.55.0）。
@@ -347,60 +362,32 @@ export function SpeechSettings({ notify }) {
   const neuttsReady = config?.neutts?.ready === true;
   const selectedEngine = parseSpeechVoice(activeVoice || speechVoice).engine;
 
-  /* 三段，一件事一组。
-     ★ 0.76.1 及以前这里是一个 `.npr-service` 灰盒：Key、状态、缓存说明、声音、语速、
-       多音字全在同一层，八件事一样重；灰盒还套在白卡上，正是本表别处批评过的
-       「卡片套卡片」。
-     ★ 顺序按「先能听、再可选」：本地引擎与音色排在最前，未配置的云端 Key 退到第二组。
-       用户打开这一屏要的是挑一个顺耳的声音，不是先填一串Key。
-     ★ 只用设置页自己的语言：分组微标 + 细线（`.npr-set-group`）、自绘折角下拉
-       （`.npr-set-field.is-select`）、灰槽浮白块（`.npr-segmented`）、开关
-       （`.npr-switch`）。不新造视觉，也不再有橙色实心块。
-     ★ 长解释收进 `<details>`：可见的只有「通没通 / 多少钱 / 怎么选」，点开才是
-       「它凭什么不上传 / 词表长什么样」。 */
-  return <div className="npr-settings-card npr-speech">
+  /*
+   * ★ 2026-12-31 用户反馈二次重排：「应该是分两大块：本地和云端」。
+   *   - 本地：系统语音 + 自己部署的本地 NeuTTS（免费 · 离线），两张同级卡；
+   *     本地 NeuTTS 的部署步骤**始终可见**（原来藏在 `!neuttsReady` 的 `<details>` 里，
+   *     装好的机器永远看不到，用户直接反馈「缺少部署说明」）。
+   *   - 云端：硅基流动 + 小米 MiMo，两家供应商同级并列，各自状态胶囊、各自 Key 行。
+   *   - 「朗读偏好」（声音 / 语速 / 自动连播）与「念准多音字」是跨来源的偏好，
+   *     仍各自一张卡，不混进「本地 / 云端」。
+   * ★ 卡片形状沿用书源页那套（`.npr-settings-card` + `.npr-src-source` + `.npr-src-chip`），
+   *   两大块用 `.npr-src-step-head` / `.npr-src-steps` 的图标徽章 + 细线分隔；
+   *   状态不再画「空心 / 实心圆点」，改回书源页同款胶囊（已连接 / 未配置 / 已就绪 / 未装好）。
+   */
+  const localCount = voiceGroups.local.length;
+  const cloudConnected = (configured ? 1 : 0) + (mimoConfigured ? 1 : 0);
+  const configFailed = config?.error !== undefined;
+  const configPending = config === null;
+
+  return <div className="npr-speech">
     {/* ① 朗读偏好：这里是**偏好中心**，阅读页的 ⋯ 菜单与电子书 FAB 的语速槽
         仍保留为「就地快切」（听着的时候想调，跳进来会先停播再重听）。
         三处读写同一把键，不会再出现「设置里选了 A、阅读页还在用 B」。 */}
-    <div className="npr-set-group">
-      <p className="npr-set-group-title">
-        朗读偏好
-        <span className="npr-speech-state">文章 · 电子书共用</span>
-      </p>
-      {/* 本地 NeuTTS 的状态和「重新检测」并成一条：状态与它的动作挨在一起，
-          不再把状态塞进三列网格的中间列、按钮孤零零甩到最右边。 */}
-      <div className="npr-speech-engine">
-        <span className={`npr-speech-state ${neuttsReady ? 'is-on' : 'is-off'}`}>
-          {config === null ? '本地 NeuTTS · 读取中…'
-            : neuttsReady ? '本地 NeuTTS 已就绪 · 免费离线'
-              : '本地 NeuTTS 未装好'}
-        </span>
-        <button type="button" className="npr-speech-test"
-          disabled={busy || !ready} onClick={() => void load(true)}>
-          重新检测
-        </button>
+    <section className="npr-settings-card">
+      <div className="npr-settings-card-head">
+        <h3>朗读偏好</h3>
+        <p>文章与电子书共用同一套声音、语速与连播开关，改完立刻生效。</p>
       </div>
-      {!neuttsReady && (
-        <div className="npr-speech-guide">
-          <p className="npr-speech-meta">
-            {config?.neutts?.reason ? `${config.neutts.reason}。` : ''}
-            {config?.neutts?.hint ? ` ${config.neutts.hint}` : ''}
-          </p>
-          <details className="npr-speech-more">
-            <summary>怎么装本地 NeuTTS（只需一次，装完不花钱）</summary>
-            <p>① 终端运行 <code>pip install neutts</code>（已装过可跳过）。</p>
-            <p>
-              ② 浏览器打开 <code>huggingface.co/neuphonic/neutts-mini-1</code>，点同意条款，
-              只下载 <code>neutts-backbone-q8_0.gguf</code>（54 MB）和
-              <code>neutts-decoder-q8_0.gguf</code>（25 MB）。
-            </p>
-            <p>
-              ③ 把这两个文件放进 <code>~/.cache/huggingface/NeuTTS/</code>（文件夹不存在就新建）。
-            </p>
-            <p>④ 点「重新检测」，再到下面「声音」里选本地 NeuTTS。</p>
-          </details>
-        </div>
-      )}
       <div className="npr-speech-row">
         <span className="npr-speech-label">声音</span>
         {hasVoiceOptions ? <>
@@ -410,16 +397,16 @@ export function SpeechSettings({ notify }) {
               onChange={(event) => chooseVoice(event.target.value)}>
               {/* 选过云端音色、但 Key 后来被清空：如实说明，不静默跳到第一项 */}
               {activeVoice === '' && <option value="" disabled>（当前选的音色现在用不了）</option>}
-              {voiceGroups.neutts.length > 0 && (
-                <optgroup label="本地 NeuTTS（免费 · 离线）">
-                  {voiceGroups.neutts.map((item) => (
+              {voiceGroups.local.length > 0 && (
+                <optgroup label="本机语音（免费 · 离线）">
+                  {voiceGroups.local.map((item) => (
                     <option key={item.value} value={item.value}>{item.label}</option>
                   ))}
                 </optgroup>
               )}
-              {voiceGroups.mimo.length > 0 && (
-                <optgroup label="小米 MiMo（云端 · 限时免费）">
-                  {voiceGroups.mimo.map((item) => (
+              {voiceGroups.neutts.length > 0 && (
+                <optgroup label="本地 NeuTTS（免费 · 离线）">
+                  {voiceGroups.neutts.map((item) => (
                     <option key={item.value} value={item.value}>{item.label}</option>
                   ))}
                 </optgroup>
@@ -431,9 +418,9 @@ export function SpeechSettings({ notify }) {
                   ))}
                 </optgroup>
               )}
-              {voiceGroups.local.length > 0 && (
-                <optgroup label="本机语音（免费 · 离线）">
-                  {voiceGroups.local.map((item) => (
+              {voiceGroups.mimo.length > 0 && (
+                <optgroup label="小米 MiMo（云端 · 限时免费）">
+                  {voiceGroups.mimo.map((item) => (
                     <option key={item.value} value={item.value}>{item.label}</option>
                   ))}
                 </optgroup>
@@ -443,8 +430,8 @@ export function SpeechSettings({ notify }) {
           <button type="button" className="npr-speech-test" disabled={busy} onClick={() => void previewVoice()}>试听</button>
         </> : (
           <p className="npr-settings-hint npr-speech-wide">
-            这台机器没有中文语音，也还没装本地 NeuTTS 或配云端朗读。按上面「本地 NeuTTS」的安装步骤装一次，
-            或填一个小米 MiMo / 硅基流动的 API Key；系统设置 → 辅助功能 → 朗读内容里也能下载中文声音。
+            这台机器没有中文语音，也还没装本地 NeuTTS 或配云端朗读。按下面「本地」里 NeuTTS 的部署步骤装一次，
+            或在「云端」填一个小米 MiMo / 硅基流动的 API Key。
           </p>
         )}
       </div>
@@ -468,10 +455,10 @@ export function SpeechSettings({ notify }) {
       </p>
       <div className="npr-speech-behavior">
         <div className="npr-settings-toggle-row">
-          <p className="npr-speech-toggle-note">
-            <strong>听完自动翻页连播</strong>
-            <span>一节念完自动翻到下一节接着念，画面跟着走；最后一节念完自动停。关掉后只播当前这一节。</span>
-          </p>
+          <div>
+            <h4>听完自动翻页连播</h4>
+            <p>一节念完自动翻到下一节接着念，画面跟着走；最后一节念完自动停。关掉后只播当前这一节。</p>
+          </div>
           <label className="npr-switch">
             <input
               type="checkbox"
@@ -490,172 +477,262 @@ export function SpeechSettings({ notify }) {
         </p>
       </div>
       {prefNote && <p className="npr-speech-probe" role="status">{prefNote}</p>}
-    </div>
+    </section>
 
-    {/* ② 云端语音：两家供应商放在同一组（组数守卫只认这一层 .npr-set-group） */}
-    <div className="npr-set-group">
-      <p className="npr-set-group-title">
-        云端语音
-        <span className={`npr-speech-state ${configured || mimoConfigured ? 'is-on' : 'is-off'}`}>
-          {config === null ? '读取中…' : configured || mimoConfigured ? '已连接' : '未配置'}
+    {/* ② 本地：系统语音 + 自己部署的本地 NeuTTS，两张同级卡。
+        ★ 部署说明（NEUTTS_STEPS）必须始终渲染，不按 `neuttsReady` 隐藏 —— 用户反馈
+          「缺少本地 NeuTTS 部署添加的说明」，装好的机器也需要能照着装到另一台。 */}
+    <section className="npr-src-step" aria-label="本地语音">
+      <div className="npr-src-step-head">
+        <span className="npr-src-step-n" aria-hidden="true"><Icon name="monitor" size={13} /></span>
+        <h4>本地</h4>
+        <span className="npr-src-step-meta">
+          {configPending ? '读取中…'
+            : `系统语音 ${localCount} 个 · NeuTTS ${neuttsReady ? '已就绪' : '未装好'}`}
         </span>
-      </p>
+      </div>
+      <p className="npr-src-step-note">系统语音和本地 NeuTTS 都跑在这台电脑上：不联网、不花钱。</p>
+      <div className="npr-src-sources">
+
+        <section className="npr-settings-card npr-src-source npr-speech-source">
+          <div className="npr-src-source-head">
+            <span className="npr-src-source-icon" aria-hidden="true"><Icon name="languages" size={16} /></span>
+            <span className="npr-src-source-title">
+              <h5>系统语音</h5>
+              <span className="npr-src-source-sub">系统自带朗读 · 免费 · 离线</span>
+            </span>
+            <span className={`npr-src-chip ${localCount > 0 ? 'is-ok' : 'is-todo'}`} role="status">
+              {localCount > 0 ? `可用 · ${localCount} 个中文声音` : '没有中文声音'}
+            </span>
+          </div>
+          <p className="npr-src-hint">
+            {localCount > 0
+              ? '不用装任何东西，在上面「声音」里选本机语音即可。音色偏机器味；可以在系统设置里下载更多中文声音（macOS：系统设置 → 辅助功能 → 朗读内容；Windows：设置 → 时间和语言 → 语音），或改用本地 NeuTTS / 云端。'
+              : '这台机器目前没读到中文系统语音。可以在系统设置里下载（macOS：系统设置 → 辅助功能 → 朗读内容；Windows：设置 → 时间和语言 → 语音），装好后重新打开设置页即可。'}
+          </p>
+        </section>
+
+        <section className="npr-settings-card npr-src-source npr-speech-source">
+          <div className="npr-src-source-head">
+            <span className="npr-src-source-icon" aria-hidden="true"><Icon name="wand-sparkles" size={16} /></span>
+            <span className="npr-src-source-title">
+              <h5>本地 NeuTTS</h5>
+              <span className="npr-src-source-sub">自己部署的神经语音 · 免费 · 离线</span>
+            </span>
+            <span className={`npr-src-chip ${neuttsReady ? 'is-ok' : 'is-todo'}`} role="status">
+              {configPending ? '读取中…' : configFailed ? '读取失败' : neuttsReady ? '已就绪' : '未装好'}
+            </span>
+            <button type="button" className="npr-speech-test"
+              disabled={busy || !ready} onClick={() => void load(true)}>
+              重新检测
+            </button>
+          </div>
+          {!neuttsReady && !configPending && !configFailed && (
+            <p className="npr-src-hint">
+              {config?.neutts?.reason ? `${config.neutts.reason}。` : ''}
+              {config?.neutts?.hint ? ` ${config.neutts.hint}` : ''}
+            </p>
+          )}
+          <div className="npr-src-guide">
+            <p className="npr-src-guide-title">本地 NeuTTS 怎么部署（只需一次，装完不花钱）</p>
+            <ol className="npr-src-steps">
+              {NEUTTS_STEPS.map((step, index) => <li key={index}>{step}</li>)}
+            </ol>
+          </div>
+          <p className="npr-src-hint">
+            装好后在「朗读偏好 → 声音」里会多出「本地 NeuTTS（免费 · 离线）」一组；
+            正文只在本机合成，不上传，也不需要 API Key。
+          </p>
+        </section>
+      </div>
+    </section>
+
+    {/* ③ 云端：硅基流动与小米 MiMo 同级并列 —— 各自一张源卡、各自状态胶囊与 Key 行，
+        不把 MiMo 再嵌进硅基流动的次级块里（用户明确「在云端里是同级别的」）。 */}
+    <section className="npr-src-step" aria-label="云端语音">
+      <div className="npr-src-step-head">
+        <span className="npr-src-step-n" aria-hidden="true"><Icon name="globe" size={13} /></span>
+        <h4>云端</h4>
+        <span className="npr-src-step-meta">
+          {configPending ? '读取中…' : configFailed ? '读取失败' : `已连接 ${cloudConnected} / 2`}
+        </span>
+      </div>
+      <p className="npr-src-step-note">需要联网，按各家规则计费；硅基流动与小米 MiMo 是两家独立供应商，Key 互不通用，配一个或两个都行。</p>
       {config?.error && (
-        <p className="npr-settings-hint">
+        <p className="npr-src-hint is-bad" role="alert">
           读不到配置：{config.error}（宿主那条路由可能没挂上，重启 DSH 再试）
         </p>
       )}
-      <p className="npr-speech-meta"><span><strong>硅基流动</strong> · 按字数计费</span></p>
-      <div className="npr-speech-keyrow">
-        <span className="npr-set-field npr-speech-key">
-          <input
-            type="password"
-            aria-label="硅基流动 API Key"
-            placeholder={configured ? '要换就粘一个新的 Key' : '粘贴 API Key（sk- 开头的一串）'}
-            value={draft}
-            autoComplete="off"
-            disabled={!ready || busy}
-            onChange={(event) => { setDraft(event.target.value); setMessage(''); }} />
-        </span>
-        <button type="button" className="npr-speech-save"
-          disabled={!ready || busy || draft.trim() === ''}
-          onClick={() => void write(draft.trim())}>
-          {busy ? '保存中…' : '保存'}
-        </button>
-        <button type="button" className="npr-speech-test"
-          disabled={!ready || busy || !configured}
-          onClick={() => void preview()}>
-          {busy ? '测试中…' : '测 Key'}
-        </button>
-      </div>
-      <p className="npr-speech-meta">
-        {/* ★ 这一段必须包成**一个** span：里面的「·」和文字是多个文本节点，
-            不包的话每个碎片都成了独立的 flex item，被 `gap` 各撑开 10px，
-            整行凭空长出一截（第一版就是这样被挤到换行）。 */}
-        <span>{configured
-          ? <><code>{config?.masked}</code> · <code>{config?.model}</code> · 约 {perKChar} 元/千字</>
-          : <>只存在本机插件目录，不上传别处 · 约 {perKChar} 元/千字</>}</span>
-        <a className="npr-linkish" href="https://cloud.siliconflow.cn/account/ak" target="_blank" rel="noreferrer">去控制台拿 Key</a>
-        {configured && (
-          <button type="button" className="npr-linkish is-danger" disabled={busy} onClick={() => void write('')}>清空</button>
-        )}
-      </p>
-      {message && <p className="npr-speech-probe" role="status">{message}</p>}
-      <details className="npr-speech-more">
-        <summary>Key 存在哪里，会不会重复计费</summary>
-        <p>
-          本机的中文语音是采样拼接式的，试遍所有音色也只有「机器味」；云端神经语音是生成式的，
-          自然得多。代价是按字数计费（{SILICON_PRICE_PER_KB} 元/千字节，一个汉字 3 字节）。
-        </p>
-        <p>
-          Key 保存在本机插件数据目录，只由插件宿主进程读取，合成请求直接发往
-          <code>api.siliconflow.cn</code>，插件不会把它发到任何其他地方。
-          合成出来的音频缓存在本机 —— 同一篇文章、同一音色、同一语速只合成一次，
-          所以重听和「暂停后继续」都不再花钱。
-        </p>
-      </details>
+      <div className="npr-src-sources">
 
-      {/* 小米 MiMo：独立 Key、预置音色（4 中文 + 4 英文）、自定义风格指令、播放端变速 */}
-      <div className="npr-speech-behavior">
-        <div className="npr-speech-engine">
-          <span className={`npr-speech-state ${mimoConfigured ? 'is-on' : 'is-off'}`}>
-            {config === null ? '小米 MiMo · 读取中…'
-              : mimoConfigured ? '小米 MiMo 已连接 · 限时免费' : '小米 MiMo 未配置'}
-          </span>
-          <span className="npr-speech-value">mimo-v2.5-tts</span>
-        </div>
-        <div className="npr-speech-keyrow">
-          <span className="npr-set-field npr-speech-key">
-            <input
-              type="password"
-              aria-label="小米 MiMo API Key"
-              placeholder={mimoConfigured ? `已保存 ${config?.mimo?.masked ?? ''}，要换就粘新 Key` : '粘贴小米 MiMo 的 API Key'}
-              value={mimoDraft}
-              autoComplete="off"
-              disabled={!ready || busy}
-              onChange={(event) => { setMimoDraft(event.target.value); setMimoMessage(''); }} />
-          </span>
-          <button type="button" className="npr-speech-save"
-            disabled={!ready || busy || mimoDraft.trim() === ''}
-            onClick={() => void writeMimo(mimoDraft.trim())}>
-            {busy ? '处理中…' : '保存'}
-          </button>
-          <button type="button" className="npr-speech-test"
-            disabled={!ready || busy || !mimoConfigured}
-            onClick={() => void previewMimo()}>
-            {busy ? '处理中…' : '测 Key'}
-          </button>
-        </div>
-        {/* 2026-12-30：自定义风格指令。官方文档里它是 user 消息（不会被念出来），
-            决定的是「怎么念」，不是「念什么」——正文永远进 assistant 消息。 */}
-        <div className="npr-speech-style">
-          <label className="npr-speech-label" htmlFor="mimo-style-prompt">风格指令</label>
-          <textarea
-            id="mimo-style-prompt"
-            aria-label="小米 MiMo 风格指令"
-            rows={3}
-            maxLength={config?.mimo?.stylePromptMax ?? MIMO_STYLE_PROMPT_MAX}
-            placeholder={config?.mimo?.stylePromptDefault ?? '留空 = 默认旁白指令'}
-            value={mimoStyleDraft}
-            disabled={!ready || busy}
-            onChange={(event) => { setMimoStyleDraft(event.target.value); setMimoMessage(''); }} />
-          <div className="npr-speech-stylerow">
+        <section className="npr-settings-card npr-src-source npr-speech-source">
+          <div className="npr-src-source-head">
+            <span className="npr-src-source-icon" aria-hidden="true"><Icon name="sparkles" size={16} /></span>
+            <span className="npr-src-source-title">
+              <h5>硅基流动</h5>
+              <span className="npr-src-source-sub">云端神经语音 · 按字数计费</span>
+            </span>
+            <span className={`npr-src-chip ${configured ? 'is-ok' : 'is-todo'}`} role="status">
+              {configPending ? '读取中…' : configFailed ? '读取失败' : configured ? '已连接' : '未配置'}
+            </span>
+          </div>
+          <div className="npr-speech-keyrow">
+            <span className="npr-set-field npr-speech-key">
+              <input
+                type="password"
+                aria-label="硅基流动 API Key"
+                placeholder={configured ? '要换就粘一个新的 Key' : '粘贴 API Key（sk- 开头的一串）'}
+                value={draft}
+                autoComplete="off"
+                disabled={!ready || busy}
+                onChange={(event) => { setDraft(event.target.value); setMessage(''); }} />
+            </span>
             <button type="button" className="npr-speech-save"
-              disabled={!ready || busy || mimoStyleDraft.trim() === (config?.mimo?.stylePrompt ?? '')}
-              onClick={() => void writeMimoStyle(mimoStyleDraft.trim())}>
-              {busy ? '处理中…' : '保存风格'}
+              disabled={!ready || busy || draft.trim() === ''}
+              onClick={() => void write(draft.trim())}>
+              {busy ? '保存中…' : '保存'}
             </button>
             <button type="button" className="npr-speech-test"
-              disabled={!ready || busy || (config?.mimo?.stylePrompt ?? '') === ''}
-              onClick={() => void writeMimoStyle('')}>
-              恢复默认
+              disabled={!ready || busy || !configured}
+              onClick={() => void preview()}>
+              {busy ? '测试中…' : '测 Key'}
             </button>
-            <span className="npr-speech-meta">留空 = 默认旁白指令 · 只影响怎么念，不会被读出来</span>
           </div>
-        </div>
-        <p className="npr-speech-meta">
-          <span>{mimoConfigured
-            ? <><code>{config?.mimo?.masked}</code> · <code>{config?.mimo?.model}</code> · 限时免费</>
-            : <>只存在本机插件目录 · 4 个中文音色 + 4 个英文音色 · 限时免费</>}</span>
-          <a className="npr-linkish" href="https://platform.xiaomimimo.com/" target="_blank" rel="noreferrer">去控制台拿 Key</a>
-          {mimoConfigured && (
-            <button type="button" className="npr-linkish is-danger" disabled={busy} onClick={() => void writeMimo('')}>清空</button>
-          )}
-        </p>
-        {mimoMessage && <p className="npr-speech-probe" role="status">{mimoMessage}</p>}
-        <details className="npr-speech-more">
-          <summary>MiMo 的语速、缓存与计费说明</summary>
-          <p>
-            Key 保存在本机插件数据目录（0600 权限），只由宿主进程读取，合成请求直接发往
-            <code>api.xiaomimimo.com</code>。音色是小米预置音色，不能在这里克隆声音。
+          <p className="npr-speech-meta">
+            {/* ★ 这一段必须包成**一个** span：里面的「·」和文字是多个文本节点，
+                不包的话每个碎片都成了独立的 flex item，被 `gap` 各撑开 10px，
+                整行凭空长出一截（第一版就是这样被挤到换行）。 */}
+            <span>{configured
+              ? <><code>{config?.masked}</code> · <code>{config?.model}</code> · 约 {perKChar} 元/千字</>
+              : <>只存在本机插件目录，不上传别处 · 约 {perKChar} 元/千字</>}</span>
+            <a className="npr-linkish" href="https://cloud.siliconflow.cn/account/ak" target="_blank" rel="noreferrer">去控制台拿 Key</a>
+            {configured && (
+              <button type="button" className="npr-linkish is-danger" disabled={busy} onClick={() => void write('')}>清空</button>
+            )}
           </p>
-          <p>
-            MiMo 接口不支持数值倍速参数，所以插件按原速合成并缓存，播放时用音频播放器的倍速精确调速。
-            因此切换语速会直接命中已有缓存，不重复请求；导出 MP3 时按原速导出。
-          </p>
-          <p>
-            官方目前对 MiMo-V2.5-TTS 系列实行限时免费，后续如恢复计费以 MiMo 控制台公告为准。
-            默认会附带「平稳旁白、不改字」的风格指令，朗读正文时不会把提示词念出来。
-            上面的风格指令可以自定义（例如「语速稍快，带一点笑意，句尾轻收」），
-            也可以照官方文档写三段式：角色 / 场景 / 指导。留空即用默认旁白指令。
-          </p>
-          <p>
-            预置音色共 8 个具名音色：中文 4 个（冰糖、茉莉、苏打、白桦），英文 4 个
-            （Mia、Chloe、Milo、Dean）。官方的「音色设计」（用一段话生成新音色）与
-            「声音克隆」（上传音频样本复刻音色）是另外两个模型，本插件暂未接入。
-          </p>
-        </details>
-      </div>
-    </div>
+          {message && <p className="npr-speech-probe" role="status">{message}</p>}
+          <details className="npr-speech-more">
+            <summary>Key 存在哪里，会不会重复计费</summary>
+            <p>
+              本机的中文语音是采样拼接式的，试遍所有音色也只有「机器味」；云端神经语音是生成式的，
+              自然得多。代价是按字数计费（{SILICON_PRICE_PER_KB} 元/千字节，一个汉字 3 字节）。
+            </p>
+            <p>
+              Key 保存在本机插件数据目录，只由插件宿主进程读取，合成请求直接发往
+              <code>api.siliconflow.cn</code>，插件不会把它发到任何其他地方。
+              合成出来的音频缓存在本机 —— 同一篇文章、同一音色、同一语速只合成一次，
+              所以重听和「暂停后继续」都不再花钱。
+            </p>
+          </details>
+        </section>
 
-    {/* ③ 念准多音字 */}
-    <div className="npr-set-group">
-      <p className="npr-set-group-title">念准多音字</p>
+        <section className="npr-settings-card npr-src-source npr-speech-source">
+          <div className="npr-src-source-head">
+            <span className="npr-src-source-icon" aria-hidden="true"><Icon name="podcast" size={16} /></span>
+            <span className="npr-src-source-title">
+              <h5>小米 MiMo</h5>
+              <span className="npr-src-source-sub">预置音色 · 限时免费</span>
+            </span>
+            <span className={`npr-src-chip ${mimoConfigured ? 'is-ok' : 'is-todo'}`} role="status">
+              {configPending ? '读取中…' : configFailed ? '读取失败' : mimoConfigured ? '已连接 · 限时免费' : '未配置'}
+            </span>
+          </div>
+          <div className="npr-speech-keyrow">
+            <span className="npr-set-field npr-speech-key">
+              <input
+                type="password"
+                aria-label="小米 MiMo API Key"
+                placeholder={mimoConfigured ? `已保存 ${config?.mimo?.masked ?? ''}，要换就粘新 Key` : '粘贴小米 MiMo 的 API Key'}
+                value={mimoDraft}
+                autoComplete="off"
+                disabled={!ready || busy}
+                onChange={(event) => { setMimoDraft(event.target.value); setMimoMessage(''); }} />
+            </span>
+            <button type="button" className="npr-speech-save"
+              disabled={!ready || busy || mimoDraft.trim() === ''}
+              onClick={() => void writeMimo(mimoDraft.trim())}>
+              {busy ? '处理中…' : '保存'}
+            </button>
+            <button type="button" className="npr-speech-test"
+              disabled={!ready || busy || !mimoConfigured}
+              onClick={() => void previewMimo()}>
+              {busy ? '处理中…' : '测 Key'}
+            </button>
+          </div>
+          {/* 2026-12-30：自定义风格指令。官方文档里它是 user 消息（不会被念出来），
+              决定的是「怎么念」，不是「念什么」——正文永远进 assistant 消息。 */}
+          <div className="npr-speech-style">
+            <label className="npr-speech-label" htmlFor="mimo-style-prompt">风格指令</label>
+            <textarea
+              id="mimo-style-prompt"
+              aria-label="小米 MiMo 风格指令"
+              rows={3}
+              maxLength={config?.mimo?.stylePromptMax ?? MIMO_STYLE_PROMPT_MAX}
+              placeholder={config?.mimo?.stylePromptDefault ?? '留空 = 默认旁白指令'}
+              value={mimoStyleDraft}
+              disabled={!ready || busy}
+              onChange={(event) => { setMimoStyleDraft(event.target.value); setMimoMessage(''); }} />
+            <div className="npr-speech-stylerow">
+              <button type="button" className="npr-speech-save"
+                disabled={!ready || busy || mimoStyleDraft.trim() === (config?.mimo?.stylePrompt ?? '')}
+                onClick={() => void writeMimoStyle(mimoStyleDraft.trim())}>
+                {busy ? '处理中…' : '保存风格'}
+              </button>
+              <button type="button" className="npr-speech-test"
+                disabled={!ready || busy || (config?.mimo?.stylePrompt ?? '') === ''}
+                onClick={() => void writeMimoStyle('')}>
+                恢复默认
+              </button>
+              <span className="npr-speech-meta">留空 = 默认旁白指令 · 只影响怎么念，不会被读出来</span>
+            </div>
+          </div>
+          <p className="npr-speech-meta">
+            <span>{mimoConfigured
+              ? <><code>{config?.mimo?.masked}</code> · <code>{config?.mimo?.model}</code> · 限时免费</>
+              : <>只存在本机插件目录 · 4 个中文音色 + 4 个英文音色 · 限时免费</>}</span>
+            <a className="npr-linkish" href="https://platform.xiaomimimo.com/" target="_blank" rel="noreferrer">去控制台拿 Key</a>
+            {mimoConfigured && (
+              <button type="button" className="npr-linkish is-danger" disabled={busy} onClick={() => void writeMimo('')}>清空</button>
+            )}
+          </p>
+          {mimoMessage && <p className="npr-speech-probe" role="status">{mimoMessage}</p>}
+          <details className="npr-speech-more">
+            <summary>MiMo 的语速、缓存与计费说明</summary>
+            <p>
+              Key 保存在本机插件数据目录（0600 权限），只由宿主进程读取，合成请求直接发往
+              <code>api.xiaomimimo.com</code>。音色是小米预置音色，不能在这里克隆声音。
+            </p>
+            <p>
+              MiMo 接口不支持数值倍速参数，所以插件按原速合成并缓存，播放时用音频播放器的倍速精确调速。
+              因此切换语速会直接命中已有缓存，不重复请求；导出 MP3 时按原速导出。
+            </p>
+            <p>
+              官方目前对 MiMo-V2.5-TTS 系列实行限时免费，后续如恢复计费以 MiMo 控制台公告为准。
+              默认会附带「平稳旁白、不改字」的风格指令，朗读正文时不会把提示词念出来。
+              上面的风格指令可以自定义（例如「语速稍快，带一点笑意，句尾轻收」），
+              也可以照官方文档写三段式：角色 / 场景 / 指导。留空即用默认旁白指令。
+            </p>
+            <p>
+              预置音色共 8 个具名音色：中文 4 个（冰糖、茉莉、苏打、白桦），英文 4 个
+              （Mia、Chloe、Milo、Dean）。官方的「音色设计」（用一段话生成新音色）与
+              「声音克隆」（上传音频样本复刻音色）是另外两个模型，本插件暂未接入。
+            </p>
+          </details>
+        </section>
+      </div>
+    </section>
+
+    {/* ④ 念准多音字 */}
+    <section className="npr-settings-card">
+      <div className="npr-settings-card-head">
+        <h3>念准多音字</h3>
+        <p>只改读音，不改正文。</p>
+      </div>
       <div className="npr-settings-toggle-row">
-        <p className="npr-speech-toggle-note">
-          <strong>只改读音，不改正文</strong>
-          <span>默认打开。把「行李」「重庆」这类容易念错的词换成同音字再送进语音引擎（「行理」「崇庆」），屏幕上看到的正文、划线、笔记和导出一个字都不改。</span>
-        </p>
+        <div>
+          <h4>启用念准多音字</h4>
+          <p>默认打开。把「行李」「重庆」这类容易念错的词换成同音字再送进语音引擎（「行理」「崇庆」），屏幕上看到的正文、划线、笔记和导出一个字都不改。</p>
+        </div>
         <label className="npr-switch">
           <input
             type="checkbox"
@@ -682,6 +759,6 @@ export function SpeechSettings({ notify }) {
           下次点朗读时生效。
         </p>
       </details>
-    </div>
+    </section>
   </div>;
 }

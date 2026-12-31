@@ -453,7 +453,7 @@ export function SettingsPage({ api, onClose, notify, onSubscriptionsChanged, ini
             />
           </section>}
           {tab === 'speech' && <section aria-label="朗读设置">
-            <div className="npr-settings-intro"><h2>朗读</h2><p>本地 NeuTTS 免费离线、声音自然；也能配云端神经语音，或退回系统自带朗读。</p></div>
+            <div className="npr-settings-intro"><h2>朗读</h2><p>朗读分「本地」与「云端」两种来路：本地免费离线（系统语音，或自己部署的 NeuTTS）；云端声音更自然（硅基流动、小米 MiMo）。</p></div>
             <SpeechSettings notify={notify} />
           </section>}
           {tab === 'prompts' && <section aria-label="快捷提示词设置">
