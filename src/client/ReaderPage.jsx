@@ -62,17 +62,21 @@ import {
 import REFINEMENTS from './refinements.css';
 import { attachMenuDismiss } from './menu-dismiss.js';
 import { lazyView } from './lazy-chunk.js';
+import { preloadView, VIEW_CHUNKS } from './view-chunks.js';
 
 /*
  * ★ 0.97.0 客户端拆包：下面五个视图都是独立 chunk（宿主静态路由托管），第一次切过去
  *   才 `import()`。主包不再在启动时就解析日记（168 KB）、书架（含 BookReader 103 KB）、
  *   设置页、以及发现页里的三份目录 JSON（190 KB）。别名保持同名，调用点不用改。
+ * ★ chunk 名与导出名读 `VIEW_CHUNKS`（`view-chunks.js`）：切视图前的预取读同一张表，
+ *   两处各写一份时改漏一处，症状是「预取永远没命中、每次切换还是闪一下加载页」。
  */
-const LibraryApp = lazyView('library', 'LibraryApp');
-const PapersApp = lazyView('papers', 'PapersApp');
-const DiaryApp = lazyView('diary', 'DiaryApp');
-const SettingsPage = lazyView('settings', 'SettingsPage');
-const Discover = lazyView('discover', 'Discover');
+const view = (mode) => lazyView(VIEW_CHUNKS[mode].chunk, VIEW_CHUNKS[mode].exportName);
+const LibraryApp = view('library');
+const PapersApp = view('paper');
+const DiaryApp = view('diary');
+const SettingsPage = view('settings');
+const Discover = view('discover');
 
 /**
  * 首帧要恢复的「浏览状态」（筛选 / 搜索词）。
@@ -416,7 +420,6 @@ const PANEL_CSS = `.npr-root{--npr-bg:var(--dsw-alias-bg-base);--npr-bg-2:var(--
 .npr-btn{font:inherit;font-size:13px;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-2);border:.5px solid var(--dsw-alias-border-l2);border-radius:8px;padding:5px 10px;cursor:pointer;display:inline-flex;align-items:center;gap:5px;text-decoration:none}
 .npr-btn:hover{background:var(--npr-hover)}
 .npr-btn:disabled{opacity:.5;cursor:default}
-.npr-row{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap}
 .npr-dialog-backdrop{position:fixed;inset:0;background:var(--npr-scrim);display:flex;align-items:center;justify-content:center;z-index:57}
 .npr-dialog{background:var(--npr-surface);border:.5px solid var(--dsw-alias-border-l2);border-radius:14px;padding:18px;width:min(480px,92vw);max-height:86vh;overflow-y:auto;display:flex;flex-direction:column;gap:10px;color:var(--dsw-alias-label-primary)}
 .npr-dialog h3{margin:0;font-size:15px}
@@ -456,20 +459,8 @@ const PANEL_CSS = `.npr-root{--npr-bg:var(--dsw-alias-bg-base);--npr-bg-2:var(--
 .npr-discover-foot a{color:inherit;text-decoration:underline;text-underline-offset:2px}
 .npr-discover-message{width:100%;padding:4px 0;color:var(--dsw-alias-label-primary);font-size:12px}
 .npr-discover-head-actions{display:flex;align-items:center;gap:6px;flex:none}
-/* 「转 RSS 服务」配置块。2026-10-08 从探索页的「添加信息源」表单里搬到这里命名空间下，
-   因为它现在挂在设置页的「订阅管理」里，不再属于探索页。 */
-.npr-service{margin-top:10px;padding:10px 12px;border-radius:9px;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-secondary)}
-.npr-service-lead{margin:0 0 8px;font-size:11px;line-height:1.65}
-.npr-service-row{display:flex;gap:8px;align-items:center}
-.npr-service-row input{flex:1;min-width:0}
-.npr-service-row button{flex:none;height:30px;padding:0 12px;border:.5px solid var(--dsw-alias-border-l2);border-radius:7px;background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;cursor:pointer}
-.npr-service-row button:hover:not(:disabled){background:var(--npr-hover)}
-.npr-service-row button:disabled{opacity:.45;cursor:default}
-.npr-service-probe{margin-top:8px;font-size:11px;line-height:1.6}
-.npr-service-probe.is-unreachable{color:var(--dsw-alias-state-error-primary)}
-.npr-service-note{margin:8px 0 0;font-size:11px;line-height:1.65}
-.npr-service-note code{padding:1px 4px;border-radius:4px;background:var(--dsw-alias-bg-base);font-size:11px}
-.npr-service-note .npr-linkish{margin-left:8px}
+/* 「转 RSS 服务」配置块 2026-12-31 迁出：改用设置页通用的 .npr-set-field / .npr-set-btn /
+   .npr-set-flash（见 refinements.css 的「设置页共用控件」），这里不再保留旧 service 规则。 */
 .npr-linkish{border:0;background:transparent;padding:0;color:var(--npr-accent-strong);font:inherit;font-size:11px;text-decoration:underline;text-underline-offset:2px;cursor:pointer}
 .npr-discover-provenance{display:flex;align-items:flex-start;gap:6px;padding:2px 0 8px;color:var(--dsw-alias-label-tertiary);font-size:11px;line-height:1.55}
 .npr-discover-provenance svg{width:14px;height:14px;flex:none;margin-top:1px}
@@ -836,6 +827,20 @@ export function ReaderPage({ api, SessionProvider, renderSlot }) {
    */
   const [mode, setMode] = useState('feeds');
   /**
+   * 切主视图：先等目标 chunk 加载完，再换 `mode`（0.97.0 闪屏修补）。
+   *
+   * ★ 顺序反了就会回到用户报的症状：先 `setMode` ⇒ 新视图的 chunk 还没到 ⇒
+   *   `<Suspense fallback="正在加载…">` 占一帧 ⇒ 「每次切视图都闪一下加载页」。
+   *   这里让旧视图多留几十毫秒，新视图就绪后一次性换过去。
+   * ★ 与 `ViewSwitch` 里的预取共用同一份 `loadChunk` 缓存，重复调用只是等同一个 Promise。
+   * ★ 失败仍切过去：失败不缓存，渲染时懒加载器会重试，错误交给错误边界，不至于「点了没反应」。
+   */
+  const switchMode = useCallback(async (next) => {
+    if (typeof next !== 'string' || next === '') return;
+    try { await preloadView(next); } catch { /* 见上 */ }
+    setMode(next);
+  }, []);
+  /**
    * 跨源检索面板（0.88.0）。
    *
    * ★ 与左边那颗放大镜（`searchOpen` / `query`）**是两件事**：那颗的语义是
@@ -862,6 +867,16 @@ export function ReaderPage({ api, SessionProvider, renderSlot }) {
   const [toast, setToast] = useState(undefined);
   const [dialog, setDialog] = useState(undefined);
   const [settingsEntry, setSettingsEntry] = useState({ tab: 'reading', addPrompt: false });
+  /**
+   * 打开设置弹窗（0.97.0 闪屏修补）：设置页也是独立 chunk，先把模块取回来再开弹窗 ——
+   * 否则第一次开设置会先闪一帧「正在加载…」。失败照旧打开（渲染时重试），
+   * 总好过点了齿轮没反应。
+   */
+  const openSettingsDialog = async (entry) => {
+    if (entry !== undefined) setSettingsEntry(entry);
+    try { await preloadView('settings'); } catch { /* 见 switchMode 的说明 */ }
+    setDialog('settings');
+  };
   /**
    * 被用户点掉过的「源已陈旧」提示，存的是**签名**（标题 + 源名单）而不是布尔。
    *
@@ -924,7 +939,7 @@ export function ReaderPage({ api, SessionProvider, renderSlot }) {
       ext: book.ext ?? '',
       at: Date.now(),
     });
-    setMode('diary');
+    void switchMode('diary');
   };
   /**
    * 「带着一本书进书架」的一次性意图 —— 日记页点「挂在书上」的那一行走过来。
@@ -938,7 +953,7 @@ export function ReaderPage({ api, SessionProvider, renderSlot }) {
   const openBookFromDiary = ({ bookId, page }) => {
     if (!bookId) return;
     setLibraryIntent({ bookId, page: Number.isInteger(page) ? page : null, at: Date.now() });
-    setMode('library');
+    void switchMode('library');
   };
   useEffect(() => { if (dialog) { setPickerOpen(false); setAddMenu(null); } }, [dialog]);
   const openPicker = (event) => {
@@ -1395,7 +1410,7 @@ export function ReaderPage({ api, SessionProvider, renderSlot }) {
     }
     if (target.kind === 'paper' && target.paperId) {
       setPaperIntent({ paperId: target.paperId, at: Date.now() });
-      setMode('paper');
+      void switchMode('paper');
       return;
     }
     if (target.kind === 'diary' && target.date) {
@@ -1407,7 +1422,7 @@ export function ReaderPage({ api, SessionProvider, renderSlot }) {
         date: target.date,
         at: Date.now(),
       });
-      setMode('diary');
+      void switchMode('diary');
     }
   };
 
@@ -2518,7 +2533,7 @@ export function ReaderPage({ api, SessionProvider, renderSlot }) {
        *   （公开那一侧）。只说「已摘录到日记」，用户去「私密日记」里找就会看到
        *   「今天 0 条」，然后合理地认为这个功能坏了 —— 0.44.9 第一版就是这样。
        * ★ 顺手给一颗「去看看」：把「去哪儿看」从一句话变成一个动作。 */
-      notify('已摘录到「灵感速记」', false, { label: '去看看', onClick: () => setMode('diary') });
+      notify('已摘录到「灵感速记」', false, { label: '去看看', onClick: () => void switchMode('diary') });
     } catch (error) {
       notify(`摘录失败：${error?.message ?? String(error)}`, true);
     }
@@ -3006,22 +3021,22 @@ export function ReaderPage({ api, SessionProvider, renderSlot }) {
         // 书架整块换掉工作区。它自带同构的 `.npr-workarea > .npr-layout` 骨架，
         // 所以布局 CSS 与窗口拖动区（`.npr-sidebar-toolbar[data-window-drag]`）
         // 两边完全共用，不需要在这里额外铺一套。
-        <LibraryApp reading={reading} onExit={(next) => setMode(next === 'diary' || next === 'paper' ? next : 'feeds')} notify={notify}
+        <LibraryApp reading={reading} onExit={(next) => void switchMode(next === 'diary' || next === 'paper' ? next : 'feeds')} notify={notify}
           api={api} SessionProvider={SessionProvider} renderSlot={renderSlot}
           onWriteReflection={writeReflection} onReadingContext={setReadingCtx} intent={libraryIntent}
           onIntentDone={() => setLibraryIntent(null)} />
       ) : mode === 'paper' ? (
         /* 论文（2026-11-06）。它自带同一套 `.npr-workarea > .npr-layout` 骨架，
            所以布局与窗口拖动区两边共用；阅读器那一半直接复用 `BookReader`。 */
-        <PapersApp reading={reading} onExit={(next) => setMode(next === 'library' || next === 'diary' ? next : 'feeds')}
+        <PapersApp reading={reading} onExit={(next) => void switchMode(next === 'library' || next === 'diary' ? next : 'feeds')}
           notify={notify} api={api} SessionProvider={SessionProvider} renderSlot={renderSlot}
           intent={paperIntent} onIntentDone={() => setPaperIntent(null)}
-          onOpenSettings={() => setDialog('settings')} />
+          onOpenSettings={() => void openSettingsDialog()} />
       ) : mode === 'diary' ? (
         // 日记同理：自带同一套骨架 + 自己的 `[data-window-drag]` 顶栏。
         // ★ 它**不**接收 `onExit={() => setMode('feeds')}` 那种无参回调 —— 三个视图之后，
         //   「离开」有两个方向，回调必须带目标。
-        <DiaryApp reading={reading} onExit={(next) => setMode(next === 'library' || next === 'paper' ? next : 'feeds')} notify={notify}
+        <DiaryApp reading={reading} onExit={(next) => void switchMode(next === 'library' || next === 'paper' ? next : 'feeds')} notify={notify}
           api={api} SessionProvider={SessionProvider} renderSlot={renderSlot}
           intent={diaryIntent} onOpenBook={openBookFromDiary} onOpenArticle={openArticleFromDiary} />
       ) : (
@@ -3040,7 +3055,9 @@ export function ReaderPage({ api, SessionProvider, renderSlot }) {
             {/* ★ 设置齿轮在工具栏**最右端**（2026-10-23 用户定，见 PANEL_CSS 里那条说明）。
                 它从 0.20.1 之前的「筛选 chip 行最右」搬到这里：chip 行是「筛当前列表」，
                 而这个按钮管的是整个插件，混在一排 chip 末尾会被当成筛选器的第四个选项。 */}
-            <button type="button" className="npr-icon npr-settings-button" title="插件设置" aria-label="插件设置" onClick={() => setDialog('settings')}><Icon name="settings" size={17} /></button>
+            <button type="button" className="npr-icon npr-settings-button" title="插件设置" aria-label="插件设置"
+              onPointerEnter={() => void preloadView('settings').catch(() => {})}
+              onClick={() => void openSettingsDialog()}><Icon name="settings" size={17} /></button>
           </div>
           {/* ★ 这条筛选是**一级**（2026-10-28 用户定）：RSS 阅读页没有「阅读/书架」那样的
               页面切换器（左侧是图标视图开关），所以「全部/未读/收藏」就是这一页的顶层层级 ——
@@ -3425,7 +3442,7 @@ export function ReaderPage({ api, SessionProvider, renderSlot }) {
                         </button>
                       )}
                       <hr />
-                      <button type="button" onClick={() => { setMenuOpen(false); setDialog('settings'); }}><Icon name="settings" size={15} />插件设置</button>
+                      <button type="button" onClick={() => { setMenuOpen(false); void openSettingsDialog(); }}><Icon name="settings" size={15} />插件设置</button>
                       <button type="button" onClick={(event) => { setMenuOpen(false); openPicker(event); }}><Icon name="rss" size={15} />选择频道</button>
                     </div>
                   )}
@@ -3617,12 +3634,12 @@ export function ReaderPage({ api, SessionProvider, renderSlot }) {
         onPointerCancel={event => { companionDrag.current = false; event.currentTarget.dataset.dragging = 'false'; }}
         onKeyDown={event => { const step = event.shiftKey ? 10 : 2; if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) { event.preventDefault(); const next = Math.max(25, Math.min(75, companionWidth + (['ArrowLeft', 'ArrowUp'].includes(event.key) ? step : -step))); companionWidthRef.current = next; setCompanionWidth(next); localStorage.setItem('npr.companionWidth', String(next)); } }}
         onDoubleClick={() => { companionWidthRef.current = 44; setCompanionWidth(44); localStorage.setItem('npr.companionWidth', '44'); }} />}
-      {askContext && <AskArticle api={api} context={askContext} onClearSelection={() => { setPassage(null); window.getSelection()?.removeAllRanges(); setAskContext(previous => previous ? { ...previous, selection: '', quoteId: undefined } : previous); }} SessionProvider={SessionProvider} renderSlot={renderSlot} onClose={() => setAskContext(null)} onManagePrompts={() => { setSettingsEntry({ tab: 'prompts', addPrompt: true }); setDialog('settings'); }} />}
+      {askContext && <AskArticle api={api} context={askContext} onClearSelection={() => { setPassage(null); window.getSelection()?.removeAllRanges(); setAskContext(previous => previous ? { ...previous, selection: '', quoteId: undefined } : previous); }} SessionProvider={SessionProvider} renderSlot={renderSlot} onClose={() => setAskContext(null)} onManagePrompts={() => void openSettingsDialog({ tab: 'prompts', addPrompt: true })} />}
       </div>
       )}
       {pickerOpen && !dialog && (
         <ChannelPicker channels={channels} current={channel} anchor={pickerAnchor} onClose={() => setPickerOpen(false)}
-          onSelect={selectChannel} onManage={() => { setPickerOpen(false); setSettingsEntry({ tab: 'sources', addPrompt: false }); setDialog('settings'); }} />
+          onSelect={selectChannel} onManage={() => { setPickerOpen(false); void openSettingsDialog({ tab: 'sources', addPrompt: false }); }} />
       )}
       {dialog === 'discover' && <Discover api={api} onClose={() => setDialog(undefined)} onAdded={onSubscriptionAdded} onRead={(key) => { setDialog(undefined); selectChannel(key); }} />}
       {/* 分组候选直接从频道清单里取：`kind:'feed'` 的频道带 `group` 字段，
@@ -3643,7 +3660,7 @@ export function ReaderPage({ api, SessionProvider, renderSlot }) {
               <Icon name="rss" size={15} />
               <span>浏览推荐源<small>Newsletter · 独立博客</small></span>
             </button>
-            <button type="button" role="menuitem" onClick={() => { setAddMenu(null); setSettingsEntry({ tab: 'sources', addPrompt: false }); setDialog('settings'); }}>
+            <button type="button" role="menuitem" onClick={() => { setAddMenu(null); void openSettingsDialog({ tab: 'sources', addPrompt: false }); }}>
               <Icon name="settings" size={15} />
               <span>管理订阅<small>分组、改名、换源、导入 OPML</small></span>
             </button>
@@ -3667,7 +3684,7 @@ export function ReaderPage({ api, SessionProvider, renderSlot }) {
       {mode !== 'diary' && <QuickCapture open={quickOpen}
         onClose={() => { setQuickOpen(false); setQuickSeed(''); }}
         notify={notify}
-        onOpenDiary={() => setMode('diary')}
+        onOpenDiary={() => void switchMode('diary')}
         seed={quickSeed}
         context={mode === 'library' ? readingCtx : (activeArticle?.article ? {
           articleKey: activeArticle.article.key,

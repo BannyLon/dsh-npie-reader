@@ -35,6 +35,7 @@ import { BookCover } from './BookCover.jsx';
 import { BookReader } from './BookReader.jsx';
 import { BookEbook } from './BookEbook.jsx';
 import { lazyView } from './lazy-chunk.js';
+import { preloadView } from './view-chunks.js';
 import { ReadingAssistantPanel, ReadingAssistantTrigger } from './ReadingAssistant.jsx';
 import { ViewSwitch } from './ViewSwitch.jsx';
 import { fetchBooks, fetchStates, reloadLibrary, saveBookState } from './library-api.js';
@@ -403,6 +404,15 @@ export function LibraryApp({
   const [source, setSource] = useState(null);
   /** 电子书伴读里点「+」要打开设置页的快捷提示词；模式与 ReaderPage 的 settingsEntry 相同。 */
   const [settingsEntry, setSettingsEntry] = useState({ open: false, tab: 'prompts', addPrompt: false });
+  /**
+   * 打开设置弹窗（0.97.0 闪屏修补）：设置页是独立 chunk，先等它加载完再挂载，
+   * 否则第一次点齿轮会先闪一帧「正在加载…」。加载失败也照旧打开 —— 渲染时懒加载器
+   * 会重试，总好过点了没反应。
+   */
+  const openSettings = async (entry) => {
+    try { await preloadView('settings'); } catch { /* 见上 */ }
+    setSettingsEntry({ open: true, ...entry });
+  };
   /**
    * 「澄境阅读助手」窗口开没开（0.60.0）。
    *
@@ -952,7 +962,8 @@ export function LibraryApp({
               落点与订阅页一致（工具栏最右端），打开时直接落在「电子书书架」那一页 ——
               从书架点设置的人要改的几乎必然是书源，让他再点一次左侧导航没有意义。 */}
           <button type="button" className="npr-icon npr-settings-button" title="插件设置" aria-label="插件设置"
-            onClick={() => setSettingsEntry({ open: true, tab: 'library', addPrompt: false })}><Icon name="settings" /></button>
+            onPointerEnter={() => void preloadView('settings').catch(() => {})}
+            onClick={() => void openSettings({ tab: 'library', addPrompt: false })}><Icon name="settings" /></button>
         </div>
         {/* 两个分页放在工具栏下面、筛选条上面：它是**换整页内容**的控件，
             和它下面那排「对当前列表做一个动作」的筛选按钮不是一回事（同 ViewSwitch
@@ -1171,7 +1182,7 @@ export function LibraryApp({
               notify={notify} onPageChange={onPageChange}
               onImmersiveChange={setImmersive}
               api={api} SessionProvider={SessionProvider} renderSlot={renderSlot}
-              onManagePrompts={() => setSettingsEntry({ open: true, tab: 'prompts', addPrompt: false })}
+              onManagePrompts={() => void openSettings({ tab: 'prompts', addPrompt: false })}
               onChapter={setChapter}
               onFinished={() => void persist(selected.id, { state: 'read' })} />
           ) : (
@@ -1185,7 +1196,7 @@ export function LibraryApp({
                 [id]: normalizeState({ ...stateOf(previous, id), scanned }),
               }))}
               api={api} SessionProvider={SessionProvider} renderSlot={renderSlot}
-              onManagePrompts={() => setSettingsEntry({ open: true, tab: 'prompts', addPrompt: false })}
+              onManagePrompts={() => void openSettings({ tab: 'prompts', addPrompt: false })}
               onChapter={setChapter}
               onFinished={() => void persist(selected.id, { state: 'read' })} />          )
         ) : (

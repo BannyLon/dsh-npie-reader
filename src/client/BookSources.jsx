@@ -15,6 +15,21 @@
  *
  * ★ 第二步生成完**不自动载入**。载不载是用户的决定（第三步会问），自动载入会让他发现
  *   「我只是想生成一份备用，结果书架整个换掉了」。
+ *
+ * ★ 视觉与逻辑（2026-12-31 重构）：
+ *   - 三张步骤卡与页级开关一律复用设置页的卡片令牌（`.npr-settings-card`），
+ *     输入框复用 `.npr-set-field`（36 高 / 圆角 10 / 聚焦环）—— 不再落回浏览器原生控件；
+ *   - 每个动作区只留**一个**主按钮；「全部生成」只在真有未生成的书单时才是实心主色，
+ *     已全部生成时降为描边（那时更该看的是每一行的「重新生成」）；
+ *   - 长说明收进 `<details>`，卡片里只留一句必须看见的；用户反馈「看不清语音识别」
+ *     的存储卡在 `CacheSettings.jsx` 里改成了逐项清单。
+ * ★ 2026-12-31 用户反馈二次调整：
+ *   - 第一步里「本地目录」与「百度网盘」是**两个独立书源**（可只配一个、也可两个都配），
+ *     原来两条小节挤在一张卡里，中间只隔一根发丝线，看不出是两件事 ——
+ *     现在各自成为一张 `.npr-src-source` 卡片（图标 + 标题 + 副标题 + 状态胶囊），
+ *     步骤标题下再加一句说明；
+ *   - 第二步每一行的「生成 / 重新生成」原来是无框灰字（`.npr-src-mini`），读起来像元信息；
+ *     现在改用带刷新图标的描边按钮 `.npr-src-btn`，未生成的才是实心主色。
  */
 
 import { useCallback, useEffect, useState } from 'react';
@@ -73,10 +88,15 @@ function Step({ n, title, meta, children }) {
   </div>;
 }
 
+/** 主按钮的条件类：有可提交内容时才亮成实心，空着时留在描边档。 */
+const primaryWhen = (on, base = 'npr-src-btn') => `${base}${on ? ' is-primary' : ''}`;
+
 export function BookSources({ settings, onSettingChange, libraryState, libraryBusy, onReload, onIndexChanged, notify }) {
   const [state, setState] = useState(null);
   const [busy, setBusy] = useState('');
   const [message, setMessage] = useState('');
+  /** 上一条提示是不是错误 —— 决定提示条用中性底还是错误色。 */
+  const [messageBad, setMessageBad] = useState(false);
   const [localDraft, setLocalDraft] = useState('');
   const [scan, setScan] = useState(null);
   /** 正在改名的那条源 id。同一时刻只允许一条 —— 两行同时进编辑态时谁都说不清在改哪个。 */
@@ -90,6 +110,7 @@ export function BookSources({ settings, onSettingChange, libraryState, libraryBu
 
   const tell = useCallback((text, isError = false) => {
     setMessage(text);
+    setMessageBad(isError);
     if (isError) notify?.(text, true);
   }, [notify]);
 
@@ -254,6 +275,7 @@ export function BookSources({ settings, onSettingChange, libraryState, libraryBu
   const summary = panSummary(pan);
   const idle = busy === '';
   const generated = lists.filter((row) => row.generatedAt > 0).length;
+  const pending = lists.length - generated;
   const loadedRows = lists.filter((row) => row.loaded);
   // 合计把外部书单也算进来 —— 否则第三步的「共 N 本」会和书架页上的总数对不上，
   // 而那种对不上会被当成 bug 报回来。
@@ -275,156 +297,211 @@ export function BookSources({ settings, onSettingChange, libraryState, libraryBu
 
   return <div className="npr-src">
 
+    {/* 反馈条放在最上面：点「添加目录」「保存应用」都在第 1 步，原来提示语挂在整块最底下，
+        在长页面里根本看不见（用户点了按钮以为没生效）。 */}
+    {message !== '' && (
+      <p className={`npr-src-note${messageBad ? ' is-bad' : ''}`} role={messageBad ? 'alert' : 'status'}>{message}</p>
+    )}
+
     {/* ══ 第一步：电子书源 ══════════════════════════════════════════ */}
     <Step n={1} title="电子书源" meta={sources.length === 0 ? '还没配' : `${sources.length} 个目录`}>
-      <div className="npr-src-card">
-        <p className="npr-src-sub">本地目录</p>
-        {localSources.length > 0 && <ul className="npr-src-rows">{localSources.map(dirRow)}</ul>}
-        {localSources.length === 0 && <p className="npr-src-empty">还没有本地目录。电子书在这台机器上就加一个目录。</p>}
-        <div className="npr-src-add">
-          <input aria-label="本地电子书目录" placeholder="/Users/你/电子书 或 ~/Documents/书籍"
-            value={localDraft} onChange={(event) => setLocalDraft(event.target.value)}
-            onKeyDown={(event) => { if (event.key === 'Enter') void addLocal(); }} />
-          <button type="button" disabled={!idle} onClick={() => void addLocal()}><Icon name="plus" size={15} />添加目录</button>
-        </div>
-        <p className="npr-src-hint">
-          填绝对路径（<code>~</code> 会展开成主目录）。隐藏目录与符号链接会被跳过；递归最多 8 层，一次最多 20000 本。
-        </p>
+      {/* ★ 两个书源是并列可选项，不是「主 + 次」：先把这句话说出来，再各自成卡。 */}
+      <p className="npr-src-step-note">本地目录与百度网盘是两个独立的书源：只配一个、或两个都配，都行。</p>
+      <div className="npr-src-sources">
 
-        <div className="npr-src-sep" />
-
-        <div className="npr-src-subhead">
-          <p className="npr-src-sub">百度网盘</p>
-          <span className={`npr-src-chip ${summary.tone}`} role="status">{summary.text}</span>
-          {pan?.authorized === true && <button type="button" className="npr-src-mini" disabled={!idle}
-            onClick={() => void dropAuth()}>解除授权</button>}
-        </div>
-
-        {pan !== null && !pan.configured && <>
-          <ol className="npr-src-steps">
-            {SETUP_STEPS.map((step, index) => <li key={index}>{step}</li>)}
-          </ol>
-          <div className="npr-src-grid">
-            <label>
-              <span>AppKey（API Key）</span>
-              <input aria-label="百度网盘 AppKey" autoComplete="off" value={appDraft.appKey}
-                onChange={(event) => setAppDraft({ ...appDraft, appKey: event.target.value })} />
-            </label>
-            <label>
-              <span>SecretKey</span>
-              <input type="password" aria-label="百度网盘 SecretKey" autoComplete="off" value={appDraft.secretKey}
-                onChange={(event) => setAppDraft({ ...appDraft, secretKey: event.target.value })} />
-            </label>
+        <section className="npr-settings-card npr-src-source">
+          <div className="npr-src-source-head">
+            <span className="npr-src-source-icon" aria-hidden="true"><Icon name="monitor" size={16} /></span>
+            <span className="npr-src-source-title">
+              <h5>本地目录</h5>
+              <span className="npr-src-source-sub">这台电脑上的文件夹</span>
+            </span>
+            <span className={`npr-src-chip ${localSources.length > 0 ? 'is-ok' : 'is-todo'}`}>
+              {localSources.length > 0 ? `已配 ${localSources.length} 个目录` : '还没配'}
+            </span>
           </div>
-          <div className="npr-src-actions">
-            <button type="button" className="is-primary"
-              disabled={!idle || appDraft.appKey.trim() === '' || appDraft.secretKey.trim() === ''}
-              onClick={() => void saveApp()}>{busy === 'pan' ? '保存中…' : '保存应用'}</button>
-          </div>
-          <p className="npr-src-hint">
-            SecretKey 只写进插件数据目录下的 <code>pan-app.json</code>（权限 600），不进设置文件、也不会回显。
-            插件替不了这一步：百度开放平台必须自己注册应用。
-          </p>
-        </>}
-
-        {pan !== null && pan.configured && !pan.authorized && <>
-          <div className="npr-src-actions">
-            <button type="button" className="is-primary" disabled={!idle} onClick={() => void openAuthorize()}>打开授权页</button>
-            {authUrl !== '' && <button type="button" className="npr-icon" title="复制授权地址"
-              aria-label="复制授权地址"
-              onClick={() => void navigator.clipboard.writeText(authUrl).then(() => tell('授权地址已复制')).catch((error) => tell(`复制失败：${error.message}`, true))}>
-              <Icon name="copy" size={15} /></button>}
-          </div>
-          {authUrl !== '' && <p className="npr-src-hint">授权地址：<code>{authUrl}</code></p>}
+          <div className="npr-src-block">
+          {localSources.length > 0 && <ul className="npr-src-rows">{localSources.map(dirRow)}</ul>}
+          {localSources.length === 0 && <p className="npr-src-empty">电子书在这台机器上，就加一个指向它的目录。</p>}
           <div className="npr-src-add">
-            <input aria-label="授权码" placeholder="粘贴授权页上显示的那串授权码" value={codeDraft}
-              onChange={(event) => setCodeDraft(event.target.value)}
-              onKeyDown={(event) => { if (event.key === 'Enter') void completeAuth(); }} />
-            <button type="button" disabled={!idle || codeDraft.trim() === ''}
-              onClick={() => void completeAuth()}>{busy === 'pan' ? '兑换中…' : '完成授权'}</button>
+            <span className="npr-set-field npr-src-field">
+              <input aria-label="本地电子书目录" placeholder="/Users/你/电子书 或 ~/Documents/书籍"
+                value={localDraft} onChange={(event) => setLocalDraft(event.target.value)}
+                onKeyDown={(event) => { if (event.key === 'Enter') void addLocal(); }} />
+            </span>
+            <button type="button" className={primaryWhen(localDraft.trim() !== '')} disabled={!idle}
+              onClick={() => void addLocal()}><Icon name="plus" size={15} />添加目录</button>
           </div>
           <p className="npr-src-hint">
-            授权码只能用一次。拿到的 token 存在插件数据目录里，30 天后会用 refresh_token 自动续期。
-            {pan.expired ? ' 之前授权过、现在过期了，重新走一遍即可。' : ''}
+            支持绝对路径与 <code>~</code>；隐藏目录、符号链接会跳过，最多 8 层 / 20000 本。
           </p>
-        </>}
+          </div>
+        </section>
 
-        {pan?.authorized === true && <>
-          {panSources.length > 0 && <ul className="npr-src-rows">{panSources.map(dirRow)}</ul>}
-          {panSources.length === 0 && <p className="npr-src-empty">还没有网盘目录。选一个装电子书的目录加进来。</p>}
-          <div className="npr-src-actions">
-            <button type="button" disabled={!idle} onClick={() => void openPicker('/')}><Icon name="folder" size={15} />浏览网盘目录</button>
+        <section className="npr-settings-card npr-src-source">
+          <div className="npr-src-source-head">
+            <span className="npr-src-source-icon" aria-hidden="true"><Icon name="globe" size={16} /></span>
+            <span className="npr-src-source-title">
+              <h5>百度网盘</h5>
+              <span className="npr-src-source-sub">网盘里的电子书</span>
+            </span>
+            <span className={`npr-src-chip ${summary.tone}`} role="status">{summary.text}</span>
+            {pan?.authorized === true && <button type="button" className="npr-src-mini" disabled={!idle}
+              onClick={() => void dropAuth()}>解除授权</button>}
           </div>
 
-          {picker !== null && <div className="npr-src-picker">
-            <div className="npr-src-picker-head">
-              <code>{picker.path}</code>
-              <button type="button" disabled={!idle || picker.loading} onClick={() => void addPickerDir()}>用这个目录</button>
+          <div className="npr-src-block">
+
+          {pan !== null && !pan.configured && <>
+            <div className="npr-src-guide">
+              <p className="npr-src-guide-title">插件替不了这一步：先到百度开放平台建一个应用，拿到 AppKey 与 SecretKey。</p>
+              <ol className="npr-src-steps">
+                {SETUP_STEPS.map((step, index) => <li key={index}>{step}</li>)}
+              </ol>
             </div>
-            {picker.loading && <p className="npr-src-hint" role="status">正在列目录…</p>}
-            {picker.error !== '' && <p className="npr-src-hint is-bad" role="alert">{picker.error}</p>}
-            {!picker.loading && picker.error === '' && <>
-              <ul className="npr-src-picker-list">
-                {picker.path !== '/' && <li>
-                  <button type="button" onClick={() => void openPicker(picker.path.replace(/\/[^/]+$/, '') || '/')}>
-                    <Icon name="chevron-left" size={14} />上一层
-                  </button>
-                </li>}
-                {picker.dirs.map((dir) => <li key={dir.path}>
-                  <button type="button" onClick={() => void openPicker(dir.path)}>
-                    <Icon name="folder" size={14} />{dir.name}<Icon name="chevron-right" size={14} />
-                  </button>
-                </li>)}
-                {picker.dirs.length === 0 && <li className="npr-src-picker-none">这里没有子目录</li>}
-              </ul>
-              <p className="npr-src-hint">这个目录下还有 {picker.files} 个文件（扫描时会递归取到它们）。</p>
-            </>}
-          </div>}
-        </>}
+            <div className="npr-src-grid">
+              <label>
+                <span>AppKey（API Key）</span>
+                <span className="npr-set-field npr-src-field">
+                  <input aria-label="百度网盘 AppKey" autoComplete="off" value={appDraft.appKey}
+                    onChange={(event) => setAppDraft({ ...appDraft, appKey: event.target.value })} />
+                </span>
+              </label>
+              <label>
+                <span>SecretKey</span>
+                <span className="npr-set-field npr-src-field">
+                  <input type="password" aria-label="百度网盘 SecretKey" autoComplete="off" value={appDraft.secretKey}
+                    onChange={(event) => setAppDraft({ ...appDraft, secretKey: event.target.value })} />
+                </span>
+              </label>
+            </div>
+            <div className="npr-src-actions">
+              <button type="button" className={primaryWhen(appDraft.appKey.trim() !== '' && appDraft.secretKey.trim() !== '')}
+                disabled={!idle || appDraft.appKey.trim() === '' || appDraft.secretKey.trim() === ''}
+                onClick={() => void saveApp()}>{busy === 'pan' ? '保存中…' : '保存应用'}</button>
+            </div>
+            <p className="npr-src-hint">
+              SecretKey 只写进插件数据目录下的 <code>pan-app.json</code>（权限 600），不进设置文件、也不会回显。
+            </p>
+          </>}
+
+          {pan !== null && pan.configured && !pan.authorized && <>
+            <div className="npr-src-actions">
+              <button type="button" className="npr-src-btn is-primary" disabled={!idle} onClick={() => void openAuthorize()}>
+                {busy === 'pan' ? '打开授权页…' : '打开授权页'}
+              </button>
+              {authUrl !== '' && <button type="button" className="npr-icon" title="复制授权地址"
+                aria-label="复制授权地址"
+                onClick={() => void navigator.clipboard.writeText(authUrl).then(() => tell('授权地址已复制')).catch((error) => tell(`复制失败：${error.message}`, true))}>
+                <Icon name="copy" size={15} /></button>}
+            </div>
+            {authUrl !== '' && <p className="npr-src-hint">授权地址：<code>{authUrl}</code></p>}
+            <div className="npr-src-add">
+              <span className="npr-set-field npr-src-field">
+                <input aria-label="授权码" placeholder="粘贴授权页上显示的那串授权码" value={codeDraft}
+                  onChange={(event) => setCodeDraft(event.target.value)}
+                  onKeyDown={(event) => { if (event.key === 'Enter') void completeAuth(); }} />
+              </span>
+              <button type="button" className={primaryWhen(codeDraft.trim() !== '')}
+                disabled={!idle || codeDraft.trim() === ''}
+                onClick={() => void completeAuth()}>{busy === 'pan' ? '兑换中…' : '完成授权'}</button>
+            </div>
+            <p className="npr-src-hint">
+              授权码只能用一次。拿到的 token 存在插件数据目录里，30 天后会自动续期。
+              {pan.expired ? ' 之前授权过、现在过期了，重新走一遍即可。' : ''}
+            </p>
+          </>}
+
+          {pan?.authorized === true && <>
+            {panSources.length > 0 && <ul className="npr-src-rows">{panSources.map(dirRow)}</ul>}
+            {panSources.length === 0 && <p className="npr-src-empty">还没有网盘目录。选一个装电子书的目录加进来。</p>}
+            <div className="npr-src-actions">
+              <button type="button" className="npr-src-btn" disabled={!idle} onClick={() => void openPicker('/')}>
+                <Icon name="folder" size={15} />浏览网盘目录
+              </button>
+            </div>
+
+            {picker !== null && <div className="npr-src-picker">
+              <div className="npr-src-picker-head">
+                <code>{picker.path}</code>
+                <button type="button" className="npr-src-btn" disabled={!idle || picker.loading} onClick={() => void addPickerDir()}>
+                  用这个目录
+                </button>
+              </div>
+              {picker.loading && <p className="npr-src-hint" role="status">正在列目录…</p>}
+              {picker.error !== '' && <p className="npr-src-hint is-bad" role="alert">{picker.error}</p>}
+              {!picker.loading && picker.error === '' && <>
+                <ul className="npr-src-picker-list">
+                  {picker.path !== '/' && <li>
+                    <button type="button" onClick={() => void openPicker(picker.path.replace(/\/[^/]+$/, '') || '/')}>
+                      <Icon name="chevron-left" size={14} />上一层
+                    </button>
+                  </li>}
+                  {picker.dirs.map((dir) => <li key={dir.path}>
+                    <button type="button" onClick={() => void openPicker(dir.path)}>
+                      <Icon name="folder" size={14} />{dir.name}<Icon name="chevron-right" size={14} />
+                    </button>
+                  </li>)}
+                  {picker.dirs.length === 0 && <li className="npr-src-picker-none">这里没有子目录</li>}
+                </ul>
+                <p className="npr-src-hint">这个目录下还有 {picker.files} 个文件（扫描时会递归取到它们）。</p>
+              </>}
+            </div>}
+          </>}
+          </div>
+        </section>
       </div>
     </Step>
 
     {/* ══ 第二步：生成书单 ══════════════════════════════════════════ */}
     <Step n={2} title="生成书单" meta={lists.length === 0 ? '先配一个目录' : `${generated} / ${lists.length} 份已生成`}>
-      <div className="npr-src-card">
+      <div className="npr-settings-card npr-src-card">
         {lists.length === 0 && <p className="npr-src-empty">上面加一个本地目录或网盘目录之后，这里会出现对应的书单。</p>}
         {lists.length > 0 && <ul className="npr-src-rows">
-          {lists.map((row) => <li key={row.id} className="npr-src-row">
-            <span className="npr-src-row-main">
-              {renamingId === row.id
-                ? <input className="npr-src-rename" aria-label="书单名称" autoFocus value={nameDraft}
-                  onChange={(event) => setNameDraft(event.target.value)}
-                  onBlur={() => void saveName(row.id)}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Enter') void saveName(row.id);
-                    if (event.key === 'Escape') setRenamingId('');
-                  }} />
-                : <button type="button" className="npr-src-row-name is-editable" title="点一下改名"
-                  disabled={!idle}
-                  onClick={() => { setRenamingId(row.id); setNameDraft(row.name); }}>{row.name}</button>}
-              {/* ★ 这里必须显示**书源目录**，不能显示 `row.path` ——
-                  `row.path` 是数据目录下的 `<id>.json`，摆到界面上就是一串哈希文件名，
-                  用户既看不出这是哪，也认不出是什么。改过名之后目录名就是唯一的来源线索。
-                  `legacy` 那条没有 root，回落到 path（指向旧合并书单，末段仍有意义）。 */}
-              <code className="npr-src-row-path" title={row.root || row.path}>{baseName(row.root || row.path)}</code>
-            </span>
-            <span className={`npr-src-row-meta${row.generatedAt > 0 ? '' : ' is-todo'}`}>
-              {row.generatedAt > 0 ? `${row.count} 本 · ${whenText(row.generatedAt)}` : '还没生成'}
-            </span>
-            <button type="button" className="npr-src-mini" disabled={!idle}
-              onClick={() => void runScan(row.id)}>
-              {busy === `scan:${row.id}` ? '扫描中…' : (row.generatedAt > 0 ? '重新生成' : '生成')}
-            </button>
-          </li>)}
+          {lists.map((row) => {
+            const rootLabel = baseName(row.root || row.path);
+            return <li key={row.id} className="npr-src-row">
+              <span className="npr-src-row-main">
+                {renamingId === row.id
+                  ? <input className="npr-src-rename" aria-label="书单名称" autoFocus value={nameDraft}
+                    onChange={(event) => setNameDraft(event.target.value)}
+                    onBlur={() => void saveName(row.id)}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter') void saveName(row.id);
+                      if (event.key === 'Escape') setRenamingId('');
+                    }} />
+                  : <button type="button" className="npr-src-row-name is-editable" title="点一下改名"
+                    disabled={!idle}
+                    onClick={() => { setRenamingId(row.id); setNameDraft(row.name); }}>{row.name}</button>}
+                {/* ★ 这里必须显示**书源目录**，不能显示 `row.path` ——
+                    `row.path` 是数据目录下的 `<id>.json`，摆到界面上就是一串哈希文件名，
+                    用户既看不出这是哪，也认不出是什么。改过名之后目录名就是唯一的来源线索。
+                    `legacy` 那条没有 root，回落到 path（指向旧合并书单，末段仍有意义）。
+                    与书单名相同时不重复画一遍 —— 真机截图里每行都顶着两个一样的名字。 */}
+                {rootLabel !== row.name && (
+                  <code className="npr-src-row-path" title={row.root || row.path}>{rootLabel}</code>
+                )}
+              </span>
+              <span className={`npr-src-row-meta${row.generatedAt > 0 ? '' : ' is-todo'}`}>
+                {row.generatedAt > 0 ? `${row.count} 本 · ${whenText(row.generatedAt)}` : '还没生成'}
+              </span>
+              {/* ★ 每一行的「生成 / 重新生成」必须是**看得出能点的按钮**：原来是无框灰字，
+                  读起来像「2634 本 · 2026-10-09」后面的元信息（用户反馈看不出每行都能单独生成）。 */}
+              <button type="button" className={primaryWhen(row.generatedAt === 0)} disabled={!idle}
+                onClick={() => void runScan(row.id)}>
+                <Icon name="refresh-cw" size={14} />
+                {busy === `scan:${row.id}` ? '扫描中…' : (row.generatedAt > 0 ? '重新生成' : '生成书单')}
+              </button>
+            </li>;
+          })}
         </ul>}
+        {/* 只有一份书单时，行内那颗按钮就是同一个动作 —— 再摆一颗「生成书单」只是重复。
+            多份时才有「一次全扫」的意义；并且只在真有未生成的书单时才是实心主按钮。 */}
         {lists.length > 1 && <div className="npr-src-actions">
-          <button type="button" className="is-primary" disabled={!idle} onClick={() => void runScan()}>
-            <Icon name="refresh-cw" size={15} />{busy === 'scan:all' ? '正在扫描…' : `生成全部（${lists.length} 份）`}
-          </button>
-        </div>}
-        {lists.length === 1 && <div className="npr-src-actions">
-          <button type="button" className="is-primary" disabled={!idle} onClick={() => void runScan()}>
-            <Icon name="refresh-cw" size={15} />{busy === 'scan:all' ? '正在扫描…' : '生成书单'}
+          <button type="button" className={primaryWhen(pending > 0)} disabled={!idle} onClick={() => void runScan()}>
+            <Icon name="refresh-cw" size={15} />{busy === 'scan:all'
+              ? '正在扫描…'
+              : (pending > 0 ? `生成全部（${lists.length} 份）` : `重新生成全部（${lists.length} 份）`)}
           </button>
         </div>}
 
@@ -434,22 +511,31 @@ export function BookSources({ settings, onSettingChange, libraryState, libraryBu
           {scan.errors.map((error, index) => <li key={index}><code>{error.name || error.root}</code>：{error.message}</li>)}
         </ul>}
 
-        <p className="npr-src-hint">
-          扫出来的书单里，书名是<b>文件名清洗版</b>，没有丛书名和年份 —— 那是「整理过的书单」才算得出来的。
-          书单一律写在<strong>插件自己的数据目录</strong>里（<code>{baseName(state?.output?.dir ?? 'lists')}/</code>），
-          绝不覆盖你在下面指定的那份外部书单。
-          网盘源是<strong>逐层列目录</strong>递归扫的（网盘的递归参数实测不生效），几千本要一两分钟 ——
-          按钮停在「正在扫描…」不是卡住。
-          {state?.legacy !== null && state?.legacy !== undefined
-            ? ' 另外还检测到一份旧版合并书单，仍在载入中；重新生成任意一份之后可以删掉它。'
-            : ''}
-        </p>
+        {lists.length > 0 && <>
+          <p className="npr-src-hint">
+            书单写在插件自己的数据目录（<code>{baseName(state?.output?.dir ?? 'lists')}/</code>），
+            不会覆盖下一步指定的外部书单。
+          </p>
+          <details className="npr-src-more">
+            <summary>书单里有什么？扫描要多久？</summary>
+            <p className="npr-src-hint">
+              书名取自文件名，是清洗过的版本，没有丛书名和年份 —— 那是「整理过的书单」才算得出来的。
+              网盘源是逐层列目录递归扫的（网盘的递归参数实测不生效），几千本要一两分钟；
+              按钮停在「正在扫描…」不是卡住。
+            </p>
+          </details>
+        </>}
+        {state?.legacy !== null && state?.legacy !== undefined && (
+          <p className="npr-src-hint is-todo">
+            还检测到一份旧版合并书单仍在载入中；重新生成任意一份之后可以删掉它。
+          </p>
+        )}
       </div>
     </Step>
 
     {/* ══ 第三步：载入到书架 ════════════════════════════════════════ */}
     <Step n={3} title="载入到书架" meta={loadedRows.length === 0 && !external?.used ? '还没载入' : `已载入 ${loadedRows.length} 份 · 共 ${loadedBooks} 本`}>
-      <div className="npr-src-card">
+      <div className="npr-settings-card npr-src-card">
         {lists.length > 0 && <ul className="npr-src-rows">
           {lists.map((row) => <li key={row.id}>
             <label className="npr-src-row is-pick">
@@ -466,43 +552,47 @@ export function BookSources({ settings, onSettingChange, libraryState, libraryBu
 
         <div className="npr-src-sep" />
 
-        <p className="npr-src-sub">外部书单</p>
-        <div className="npr-src-add">
-          <input aria-label="外部书单路径" placeholder="留空 = 不用。也可以填一份你自己整理好的 books.json"
-            value={settings?.libraryPath ?? ''}
-            onChange={(event) => onSettingChange?.({ libraryPath: event.target.value })} />
-          <button type="button" disabled={libraryBusy === true} onClick={() => void onReload?.()}>
-            {libraryBusy === true ? '读取中…' : '应用并重新载入'}
-          </button>
+        <div className="npr-src-block">
+          <p className="npr-src-sub">外部书单</p>
+          <div className="npr-src-add">
+            <span className="npr-set-field npr-src-field">
+              <input aria-label="外部书单路径" placeholder="留空 = 不用。也可以填一份你自己整理好的 books.json"
+                value={settings?.libraryPath ?? ''}
+                onChange={(event) => onSettingChange?.({ libraryPath: event.target.value })} />
+            </span>
+            <button type="button" className="npr-src-btn" disabled={libraryBusy === true} onClick={() => void onReload?.()}>
+              {libraryBusy === true ? '读取中…' : '应用并重新载入'}
+            </button>
+          </div>
+          {external?.used === true && external.error !== '' && (
+            <p className="npr-src-hint is-bad" role="alert">这份书单读不了：{external.error}</p>
+          )}
+          {external?.used === true && external.error === '' && external.missing === true && (
+            <p className="npr-src-hint is-bad" role="alert">
+              这个路径下没有书单文件：<code>{external.resolved}</code>。改成一个存在的路径，或清空这一栏。
+            </p>
+          )}
+          {external?.used === true && external.error === '' && external.missing !== true && (
+            <p className="npr-src-hint">
+              已载入 <strong>{external.count}</strong> 本 · <code>{external.resolved}</code>。
+              插件<strong>只读</strong>这份书单，不重扫、也不改它；阅读进度记在插件自己的数据目录里。
+              不想用了就清空这一栏并重新载入。
+            </p>
+          )}
+          {external?.used !== true && (
+            <p className="npr-src-hint">
+              留空就只用上面勾选的书单。也可以指向一份你<strong>已有且整理过</strong>的书单（带丛书名、年份），
+              两边都载入时按书合并，重复的只留一条。
+            </p>
+          )}
         </div>
-        {external?.used === true && external.error !== '' && (
-          <p className="npr-src-hint is-bad" role="alert">这份书单读不了：{external.error}</p>
-        )}
-        {external?.used === true && external.error === '' && external.missing === true && (
-          <p className="npr-src-hint is-bad" role="alert">
-            这个路径下没有书单文件：<code>{external.resolved}</code>。改成一个存在的路径，或清空这一栏。
-          </p>
-        )}
-        {external?.used === true && external.error === '' && external.missing !== true && (
-          <p className="npr-src-hint">
-            已载入 <strong>{external.count}</strong> 本 · <code>{external.resolved}</code>。
-            插件<strong>只读</strong>这份书单，不重扫、也不改它 —— 阅读进度记在插件自己的数据目录里。
-            上面勾选的书单<strong>不走这个文件</strong>（存在插件数据目录的 <code>lists/</code> 里）；
-            哪天不想再用这份外部书单，先<strong>清空这一栏并重新载入</strong>，之后删掉原文件夹对插件毫无影响。
-          </p>
-        )}
-        {external?.used !== true && (
-          <p className="npr-src-hint">
-            留空就只用上面勾选的书单。这里可以指向一份你<strong>已有且整理过</strong>的书单
-            （那份带着丛书名、年份这些扫盘算不出来的字段）；两边都载入时按书合并，重复的只留一条。
-          </p>
-        )}
+
         {/* ★ 四种状态各说各的话。「读失败」与「文件不存在」必须分开：
             前者要用户去看文件，后者要用户去看路径 —— 说成同一句等于什么也没说。 */}
         {libraryState === null && <p className="npr-src-hint" role="status">正在读取书架…</p>}
         {libraryState?.error !== undefined && <p className="npr-src-hint is-bad" role="alert">读取书架失败：{libraryState.error}</p>}
         {libraryState !== null && libraryState?.error === undefined && (
-          <p className={`npr-src-hint${libraryState.total > 0 ? '' : ' is-todo'}`} role="status">
+          <p className={`npr-src-status${libraryState.total > 0 ? '' : ' is-todo'}`} role="status">
             书架现在有 <strong>{libraryState.total}</strong> 本书
             {(libraryState.sources ?? []).filter((entry) => entry.error !== '').map((entry) => (
               <span key={entry.id}> · <code>{entry.name}</code> 读不了：{entry.error}</span>
@@ -512,7 +602,5 @@ export function BookSources({ settings, onSettingChange, libraryState, libraryBu
         )}
       </div>
     </Step>
-
-    <p className="npr-src-note" role="status">{message}</p>
   </div>;
 }

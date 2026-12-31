@@ -20,6 +20,31 @@
  *   一半就回不去。
  */
 import { Icon } from './icons.jsx';
+import { preloadView } from './view-chunks.js';
+
+/**
+ * 悬停 / 聚焦先预取目标 chunk，点击时等它加载完再切（0.97.0 闪屏修补）。
+ *
+ * ★ 点击**不直接**调 `onChange`：先把目标 chunk 取回来，旧视图留在原地，新视图
+ *   就绪后一次性换过去 —— `<Suspense fallback="正在加载…">` 不会再占一帧。
+ * ★ 预取失败不拦切换：`loadChunk` 不缓存失败，真正渲染时懒加载器会重试，
+ *   错误照旧暴露给外层的错误边界（这里吞掉只是不让一个未处理的 rejection 冒出来）。
+ */
+function switchHandlers(mode, onChange) {
+  const warm = (next) => {
+    if (next !== mode) void preloadView(next).catch(() => {});
+  };
+  const go = async (next) => {
+    if (next === mode) return;
+    try { await preloadView(next); } catch { /* 见上 */ }
+    onChange(next);
+  };
+  return (next) => ({
+    onPointerEnter: () => warm(next),
+    onFocus: () => warm(next),
+    onClick: () => void go(next),
+  });
+}
 
 /**
  * @param props.mode - `'feeds' | 'library' | 'paper' | 'diary'`。
@@ -38,21 +63,22 @@ import { Icon } from './icons.jsx';
  *   中间，跟侧栏里「灵感 / 读后感」的顺序也反过来。
  */
 export function ViewSwitch({ mode, onChange, showLibrary = true, showDiary = true, showPapers = true }) {
+  const bind = switchHandlers(mode, onChange);
   return (
     <div className="npr-viewswitch" role="group" aria-label="主视图">
       <button type="button" aria-pressed={mode === 'feeds'} title="订阅" aria-label="订阅"
-        onClick={() => onChange('feeds')}><Icon name="rss" size={15} /></button>
+        {...bind('feeds')}><Icon name="rss" size={15} /></button>
       {showLibrary && (
         <button type="button" aria-pressed={mode === 'library'} title="书 · 阅读 / 书架" aria-label="书"
-          onClick={() => onChange('library')}><Icon name="book-open" size={15} /></button>
+          {...bind('library')}><Icon name="book-open" size={15} /></button>
       )}
       {showPapers && (
         <button type="button" aria-pressed={mode === 'paper'} title="论文" aria-label="论文"
-          onClick={() => onChange('paper')}><Icon name="file-text" size={15} /></button>
+          {...bind('paper')}><Icon name="file-text" size={15} /></button>
       )}
       {showDiary && (
         <button type="button" aria-pressed={mode === 'diary'} title="记录" aria-label="记录"
-          onClick={() => onChange('diary')}><Icon name="calendar" size={15} /></button>
+          {...bind('diary')}><Icon name="calendar" size={15} /></button>
       )}
     </div>
   );

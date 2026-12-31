@@ -351,9 +351,9 @@ export function SettingsPage({ api, onClose, notify, onSubscriptionsChanged, ini
           {settings && tab === 'library' && <section aria-label="电子书书架设置">
             <div className="npr-settings-intro"><h2>电子书书架</h2><p>配好书源、生成书单，然后在插件里直接读原版式 PDF。</p></div>
             {/* 这一条是**页级开关**（管的是「阅读器里要不要出现书架这一页」），不属于三步里的
-                任何一步。所以它刻意**不套卡片**：五张一样重的卡并排正是旧版看着乱的原因 ——
-                一个全局开关和「配源」长得一样重，用户就看不出该先做哪个。 */}
-            <div className="npr-lib-switch">
+                任何一步。0.97.0 之后它用设置页通用的开关卡（与「阅读体验」「朗读」里的开关行同款），
+                下面三步则各是一张带编号的步骤卡 —— 一层是设置项、一层是流程，两种形状分得开。 */}
+            <div className="npr-settings-card npr-settings-toggle-row">
               <div><h3>在阅读器里显示书架入口</h3><p>关掉之后顶部就只剩「订阅」，书架这一页不再出现（已经记下的阅读进度不会丢）。</p></div>
               <label className="npr-switch"><input type="checkbox" aria-label="在阅读器里显示书架入口" checked={settings.bookshelf !== false} onChange={event => change({ bookshelf: event.target.checked })} /><span aria-hidden="true" /></label>
             </div>
@@ -378,9 +378,9 @@ export function SettingsPage({ api, onClose, notify, onSubscriptionsChanged, ini
               <div className="npr-settings-card-head npr-settings-source-head">
                 <div><h3>我的订阅</h3><p>{subscriptions.length} 个订阅源</p></div>
                 <div className="npr-settings-source-actions">
-                  <button type="button" onClick={() => setShowAdd(true)}><Icon name="plus" size={15} />添加订阅</button>
-                  <button type="button" onClick={() => setShowImport(current => !current)} aria-expanded={showImport}><Icon name="upload" size={15} />导入 OPML</button>
-                  <button type="button" onClick={() => void exportOpml()}><Icon name="download" size={15} />导出</button>
+                  <button type="button" className="npr-set-btn is-primary" onClick={() => setShowAdd(true)}><Icon name="plus" size={15} />添加订阅</button>
+                  <button type="button" className="npr-set-btn" onClick={() => setShowImport(current => !current)} aria-expanded={showImport}><Icon name="upload" size={15} />导入 OPML</button>
+                  <button type="button" className="npr-set-btn" onClick={() => void exportOpml()}><Icon name="download" size={15} />导出</button>
                 </div>
               </div>
               {/* 分组下拉的候选与下面「订阅分组」那张清单**必须同源**（`groupNamesOf`），
@@ -394,31 +394,44 @@ export function SettingsPage({ api, onClose, notify, onSubscriptionsChanged, ini
                 <h3>转 RSS 服务</h3>
                 <p>如果你自己搭了一个把「没有 RSS 的源」转成 feed 的服务（wewe-rss / Wechat2RSS 之类），把它的地址记在这里。</p>
               </div>
-              <div className="npr-service">
-                <p className="npr-service-lead">
+              {/* ★ 2026-12-31 与「电子书书架」那套拉齐：输入框走 `.npr-set-field`，按钮走
+                  `.npr-set-btn`（只有填了地址且要检测时才是实心主色），长解释收进
+                  `<details>`。原先这里是一个旧 `.npr-service` 灰盒 + 浏览器原生输入框与
+                  按钮（样式来自阅读页的旧 CSS，圆角 7、30 高、`--dsw-alias-*` 令牌），
+                  在设置页里像另一套界面。 */}
+              <div className="npr-set-row npr-service-row">
+                <span className="npr-set-field">
+                  <input aria-label="转 RSS 服务地址" placeholder="服务地址（例如 http://localhost:4000）"
+                    value={serviceDraft} spellCheck={false}
+                    onChange={(event) => { setServiceDraft(event.target.value); setProbe(undefined); }} />
+                </span>
+                <button type="button" className="npr-set-btn" disabled={serviceBusy}
+                  onClick={() => void saveService(false)}>保存</button>
+                <button type="button" className={`npr-set-btn${serviceDraft.trim() !== '' ? ' is-primary' : ''}`}
+                  disabled={serviceBusy || serviceDraft.trim() === ''}
+                  onClick={() => void saveService(true)}>{serviceBusy ? '检测中…' : '保存并检测'}</button>
+              </div>
+              {probe && <p className={`npr-set-flash npr-service-probe${probe.ok ? '' : ' is-bad'}`} role="status">{probeText(probe)}</p>}
+              <p className="npr-settings-hint npr-service-gap">
+                这个地址只是<strong>记下来 + 探活</strong>，插件不会拿它去拼 feed 地址：真正的 feed 地址要你在服务后台里拿到后，
+                自己订阅进来（探索页的搜索框粘上地址即可，或在这里「添加订阅」）。
+              </p>
+              {serviceBase !== '' && (
+                <p className="npr-settings-hint npr-service-saved">
+                  已保存：<code>{serviceBase}</code>
+                  <a className="npr-linkish" href={serviceBase} target="_blank" rel="noreferrer">在新窗口打开服务后台</a>
+                  <span>（打不开就自己复制这个地址到浏览器）</span>
+                </p>
+              )}
+              <details className="npr-set-more">
+                <summary>为什么「转 RSS」做不到实时？</summary>
+                <p className="npr-settings-hint">
                   公众号这类源没有官方 RSS，也<strong>没有推送通道</strong>，所以任何「转 RSS」方案都只能定时去抓：
                   业界最好的水平是平均 6 小时、最慢 24 小时才收录 —— <strong>「实时」在这些源上不存在</strong>，
                   不是插件偷懒。抓取还要处理登录态与风控，那是一个独立服务的事，插件不内嵌（也内嵌不了），
                   也不保管你的任何后台凭证。
                 </p>
-                <div className="npr-service-row">
-                  <input aria-label="转 RSS 服务地址" placeholder="服务地址（例如 http://localhost:4000）" value={serviceDraft} onChange={(event) => { setServiceDraft(event.target.value); setProbe(undefined); }} />
-                  <button type="button" disabled={serviceBusy} onClick={() => void saveService(false)}>保存</button>
-                  <button type="button" disabled={serviceBusy || serviceDraft.trim() === ''} onClick={() => void saveService(true)}>{serviceBusy ? '检测中…' : '保存并检测'}</button>
-                </div>
-                {probe && <div className={`npr-service-probe is-${probe.ok ? probe.kind : 'unreachable'}`} role="status">{probeText(probe)}</div>}
-                <p className="npr-service-note">
-                  这个地址只是<strong>记下来 + 探活</strong>，插件不会拿它去拼 feed 地址：真正的 feed 地址要你在服务后台里拿到后，
-                  自己订阅进来（探索页的搜索框粘上地址即可，或在这里「添加订阅」）。
-                </p>
-                {serviceBase !== '' && (
-                  <p className="npr-service-note">
-                    已保存：<code>{serviceBase}</code>
-                    <a className="npr-linkish" href={serviceBase} target="_blank" rel="noreferrer">在新窗口打开服务后台</a>
-                    <span>（打不开就自己复制这个地址到浏览器）</span>
-                  </p>
-                )}
-              </div>
+              </details>
             </div>
           </section>}
           {/*
