@@ -6,6 +6,30 @@
 
 以下缺陷在实现里已修复，每条都有回归用例：
 
+- ★ **切视图闪一帧「正在加载…」+ 设置页「电子书书架」不像设置页**（0.97.0）。
+  现象：用户反馈（2026-12-31）从 RSS 阅读切到电子书阅读时总会闪一下「正在加载…」；
+  设置里的「电子书书架」卡片边框 / 圆角 / 输入框都是另一套（浏览器原生控件），
+  「生成全部」与「清理可重算的缓存」两颗等宽实心粉块同样醒目；
+  存储卡把四类占用挤在两行灰字里，用户找不到「语音识别 710 MB」。
+  根因：① 视图 chunk 首次 `import()` 要几十毫秒，`React.lazy` 对已兑现的 Promise 仍会
+  挂起一个微任务，`<Suspense fallback>` 就占了一帧；② 书架页的 `.npr-src-*` 用
+  `--npr-border` / `--dsw-alias-bg-base` / 圆角 11，与设置页的 `--npr-set-*` 令牌和
+  `.npr-settings-card` / `.npr-set-field` 不是一个体系；主按钮无条件 `is-primary`；
+  ③ 存储卡把四项写成两句自然语言。主包与 chunk 是两次 esbuild 构建、各带一份
+  `lazy-chunk.js` 模块实例，预取状态若放在模块作用域的 Map 里主包看不到。
+  修法：chunk 缓存表挂 `globalThis[Symbol.for('dsh-npie-reader.lazy-chunks.v1')]` 共享；
+  新增 `view-chunks.js`（`VIEW_CHUNKS` 唯一映射 + `preloadView`）；`lazyView` 在
+  `peekChunk` 命中时同步渲染组件；`ViewSwitch` 悬停 / 聚焦预取、点击 `await` 后再切，
+  `ReaderPage` 的跨视图跳转走 `switchMode`、设置弹窗先取回 settings chunk。
+  书架页三张步骤卡与页级开关改用 `.npr-settings-card`，输入框用 `.npr-set-field`，
+  正文按钮统一 32 高 / 圆角 10，只有「现在该点的动作」是实心主色（输入框有内容 /
+  有未生成书单时），长说明收进 `<details>`；存储卡改为四行清单（圆点 + 标签 + 说明 +
+  右侧等宽数值）加一条占比条；操作反馈条移到块最上方。
+  守卫用例：`test/client-chunks.test.mjs`（预取后同步渲染、失败不缓存、ViewSwitch 先
+  await 再 onChange、ReaderPage 走 switchMode）、`test/book-sources-ui.test.mjs`
+  （原有语义断言 + `npr-src` 类名与条件块断言）、`test/diary-ui.test.mjs`
+  （writeReflection 先记意图再切视图，兼容 switchMode）、`scripts/check-classes.mjs`。
+
 - ★ **听书高亮跑到声音前面 / 设置里换了声音继续播旧音色**（0.94.0）。
   现象：用户反馈（2026-12-29）电子书「听本节」的本机语音高亮比声音快；随后设置页把
   声音改了，暂停后点 FAB「继续」仍在念旧音色，且没有任何提示。

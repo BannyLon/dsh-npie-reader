@@ -313,12 +313,12 @@ describe('refinements.css：书源面板的样式', () => {
     }
   });
 
-  it('★ 书源卡的样式不许放进 @container —— 它挂在固定 820px 的设置弹窗里', () => {
+  it('★ 书源卡与存储卡的样式不许放进 @container —— 它们挂在固定 820px 的设置弹窗里', () => {
     // `@container` 量的是**外层容器**的宽度：面板宽、弹窗窄时规则不触发，
     // 表现是「大窗口里排版正常、弹窗里挤成一坨」，而且换窗口大小还会变。
     const blocks = conditionalBlocks(css);
     assert.ok(blocks.length >= 3, `只解析出 ${blocks.length} 个条件块，解析器可能坏了`);
-    const offenders = blocks.filter((block) => block.body.includes('.npr-src'));
+    const offenders = blocks.filter((block) => block.body.includes('.npr-src') || block.body.includes('.npr-store'));
     assert.deepEqual(
       offenders.map((block) => block.head),
       [],
@@ -330,5 +330,41 @@ describe('refinements.css：书源面板的样式', () => {
       blocks.some((block) => block.body.includes('.npr-workarea')),
       '@container 块里找不到已知的 .npr-workarea —— 解析器假绿',
     );
+  });
+});
+
+describe('存储卡：四类占用各自成行（用户找不到「语音识别」）', () => {
+  const cache = readFileSync(join(clientDir, 'CacheSettings.jsx'), 'utf8');
+  const css = readFileSync(join(clientDir, 'refinements.css'), 'utf8');
+
+  it('★ 「语音识别」必须独立成行，不能挤在一句灰字里', () => {
+    assert.ok(cache.includes('语音识别'), '存储卡里没有「语音识别」');
+    assert.match(cache, /key: 'asr', label: '语音识别'/, '「语音识别」不是一个独立的存储行');
+    // 反向对照：旧的「三合一灰字」写法不许再回来（那是用户没看到的直接原因）。
+    assert.equal(cache.includes('网盘块缓存 {usage.panCache'), false, '又回到把多项挤在一句里的写法了');
+  });
+
+  it('★ 四类占用都走同一份行模板（标签 + 数值 + 占比），不各写一段', () => {
+    for (const key of ['digests', 'pan', 'backups', 'asr']) {
+      assert.ok(cache.includes(`key: '${key}'`), `四类占用里缺了 ${key}`);
+    }
+    assert.match(cache, /usage\.digests\?\.bytes/);
+    assert.match(cache, /usage\.asr\?\.bytes/);
+    assert.match(cache, /className="npr-store-rows"/, '没有渲染成清单');
+    assert.match(cache, /className="npr-store-row"/, '每一类占用不是独立的 .npr-store-row');
+    assert.match(cache, /className=\{`npr-store-seg is-\$\{row\.key\}`\}/, '占比条没有按四类分段');
+    // 清理按钮不再是实心主按钮：它是维护动作，不能和配书流程的主按钮一样重。
+    assert.equal(/className="[^"]*is-primary/.test(cache), false, '清理按钮又变成实心主按钮了');
+  });
+
+  it('★ 存储卡用到的 npr-store 类在 CSS 里都有定义', () => {
+    const used = new Set();
+    for (const match of cache.matchAll(/className="([^"]*npr-store[^"]*)"/g)) {
+      for (const name of match[1].split(/\s+/)) if (name.startsWith('npr-store')) used.add(name);
+    }
+    assert.ok(used.size >= 4, `只找到 ${used.size} 个 npr-store 类，类扫可能写错了`);
+    for (const name of used) {
+      assert.ok(css.includes(`.${name}`), `CSS 缺了 .${name}`);
+    }
   });
 });

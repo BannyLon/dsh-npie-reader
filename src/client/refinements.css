@@ -2017,49 +2017,57 @@
   .npr-find { width: 100%; flex: 0 1 300px; min-height: 0; border-right: 0; border-top: 1px solid var(--npr-border); order: 2; }
 }
 
-/* ---- 电子书书架：页级开关 + 三步 ----------------------------------------
-   ★ 间距用**一套刻度**，不是每条规则各写一个数。旧版这一块混用了 4/8/12/14/16/18px
-     六种值，结果就是"每块看着都对、整页看着不齐"。现在只有四档：
-       卡片内元素之间  12px
-       卡片内分区块    16px（`.npr-src-sep` 上下各一次）
-       步骤之间        28px
-       卡片内边距      16px 18px
-   布局全部用「自适应」而不是容器查询：设置弹窗的宽度会随窗口变，而 @container 量的是
-   外层面板的宽度 —— 面板很宽、弹窗很窄时那条规则根本不会触发，于是两栏格子挤成一团。
-   `auto-fit` + `flex-wrap` 不依赖任何外部宽度，怎么写都对。 */
-.npr-lib-switch { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 0 2px 18px; margin-bottom: 4px; border-bottom: 1px solid var(--npr-border); }
-.npr-lib-switch h3 { margin: 0; font-size: 14px; font-weight: 620; letter-spacing: -.01em; }
-.npr-lib-switch p { margin: 4px 0 0; color: var(--npr-muted); font-size: 12px; line-height: 1.6; }
+/* ---- 电子书书架：三步流程 + 存储卡 ----------------------------------------
+   ★ 2026-12-31 重排。上一版的毛病是「每块各自一套」：
+     卡片用 `--npr-border` + `--dsw-alias-bg-base` + 圆角 11，而设置页的卡片是
+     `--npr-set-line` + `--npr-bg` + 圆角 16；输入框和按钮也没有用 `.npr-set-field`
+     的 36 高 / 圆角 10 —— 结果这一页看着像另一个应用嵌在设置里。
+     现在外壳一律复用 `.npr-settings-card`（圆角 16、20px 内边距、发丝边 + 极浅投影），
+     输入框复用 `.npr-set-field`，正文按钮 32 高 / 圆角 10，字号回到设置页的 12.5px 档。
+   ★ 间距用一套刻度：块内元素 10px、卡内分节 14px（`.npr-src-sep`）、步骤之间 22px、
+     步骤标题与卡 10px。旧版混用 4/8/12/14/16/18 六个值。
+   ★ 全部用 flex-wrap / auto-fit，不用 @container 或 @media：设置弹窗宽度随窗口变，
+     而 @container 量的是外层面板的宽度（`book-sources-ui.test.mjs` 有断言守着）。
+   ★ 主按钮只给「现在该点的那个动作」：空输入框旁边的添加按钮是描边，输入了内容才亮成
+     主色；「全部生成」只在真有未生成的书单时是主色；存储卡的清理永远是描边。
+     全部实心 = 没有主次（0.97.0 之前截图里「生成全部」和「清理」就是两个并列的粉块）。 */
+.npr-src { display: grid; gap: 22px; }
 
-.npr-src { display: grid; gap: 28px; }
+/* 操作反馈条：放在块的最上面（紧挨着点按钮的位置），不再沉到整页最底下。 */
+.npr-src-note { margin: 0; padding: 9px 12px; border: 1px solid color-mix(in srgb, var(--npr-accent) 26%, var(--npr-bg)); border-radius: var(--npr-set-radius); background: color-mix(in srgb, var(--npr-accent) 7%, var(--npr-bg)); color: var(--npr-fg); font-size: 12px; line-height: 1.6; }
+.npr-src-note.is-bad { border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 34%, var(--npr-bg)); background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 7%, var(--npr-bg)); color: var(--dsw-alias-state-error-primary); }
 
 /* 步骤头：编号徽章是「顺序」唯一的视觉载体。去掉它，三段还是一样重。 */
 .npr-src-step { display: grid; gap: 10px; }
-.npr-src-step-head { display: flex; align-items: center; gap: 9px; }
-.npr-src-step-n { flex: none; display: grid; place-items: center; width: 21px; height: 21px; border-radius: 50%; background: color-mix(in srgb, var(--npr-accent) 15%, transparent); color: var(--npr-accent-strong); font-size: 11px; font-weight: 620; font-variant-numeric: tabular-nums; }
-.npr-src-step-head h4 { margin: 0; font-size: 13px; font-weight: 620; letter-spacing: -.01em; }
+.npr-src-step-head { display: flex; align-items: center; gap: 10px; padding: 0 2px; }
+.npr-src-step-n { flex: none; display: grid; place-items: center; width: 24px; height: 24px; border: 1px solid color-mix(in srgb, var(--npr-accent) 34%, var(--npr-bg)); border-radius: 50%; background: color-mix(in srgb, var(--npr-accent) 10%, var(--npr-bg)); color: var(--npr-accent-strong); font-size: 11.5px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1; }
+.npr-src-step-head h4 { margin: 0; font-size: 14px; font-weight: 600; letter-spacing: -.005em; }
 /* 右上角的计数：让「这一步做到哪儿了」不用点进去看。 */
-.npr-src-step-meta { margin-left: auto; color: var(--npr-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
-.npr-src-card { padding: 16px 18px; border: 1px solid var(--npr-border); border-radius: 11px; background: var(--dsw-alias-bg-base); }
-.npr-src-card > * + * { margin-top: 12px; }
-/* 卡片里的小标题（本地目录 / 百度网盘 / 外部书单）。 */
-.npr-src-sub { margin: 0; font-size: 12px; font-weight: 620; }
+.npr-src-step-meta { margin-left: auto; color: var(--npr-muted); font-size: 11.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+/* 步骤卡：外壳样式来自 `.npr-settings-card`（与设置页其他卡同一套令牌），
+   这里只补卡内的网格与间距。 */
+.npr-src-card { display: grid; gap: 14px; align-content: start; }
+.npr-src-block { display: grid; gap: 10px; min-width: 0; }
+
+/* 卡片里的小节标题（本地目录 / 百度网盘 / 外部书单）。 */
+.npr-src-sub { margin: 0; color: var(--npr-muted); font-size: 11px; font-weight: 600; letter-spacing: .08em; }
 .npr-src-subhead { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .npr-src-subhead .npr-src-mini { margin-left: auto; }
 /* 状态胶囊。四态而不是「已连接 / 未连接」：每种要用户做的事都不一样。
    「还没配」是待办、不是故障 —— 两者同色会让用户以为插件坏了，去修一个没坏的东西。 */
-.npr-src-chip { padding: 2px 8px; border-radius: 999px; background: var(--npr-bg-2); color: var(--npr-muted); font-size: 11px; }
+.npr-src-chip { padding: 2px 8px; border-radius: 999px; background: var(--npr-set-sunken); color: var(--npr-muted); font-size: 11px; line-height: 1.6; }
 .npr-src-chip.is-ok { background: color-mix(in srgb, var(--npr-accent) 12%, transparent); color: var(--npr-accent-strong); }
 .npr-src-chip.is-bad { background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 12%, transparent); color: var(--dsw-alias-state-error-primary); }
 .npr-src-chip.is-todo { color: var(--npr-muted); }
 
 /* 分隔线：卡片内部再分小节用。比另起一张卡轻，又比空行明确。 */
-.npr-src-sep { height: 1px; background: var(--npr-border); }
+.npr-src-sep { height: 1px; background: var(--npr-set-line-soft); }
 
 /* 行：名字在上、路径在下，右侧状态与操作。两行而不是一行 —— 一行时路径会把名字挤掉，
    而用户扫这几十行时看的是**名字**，路径只在认不出名字时才需要。 */
 .npr-src-rows { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; }
-.npr-src-row { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 5px 2px; border-bottom: 1px solid var(--npr-border); }
+.npr-src-row { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 5px 2px; border-bottom: 1px solid var(--npr-set-line-soft); }
 .npr-src-rows > li:last-child > .npr-src-row { border-bottom: 0; }
 .npr-src-row.is-pick { cursor: pointer; }
 .npr-src-row.is-pick input { flex: none; }
@@ -2068,65 +2076,82 @@
 /* 可点改名：样式上必须**看不出是按钮**（它读起来是标题），但悬停要给出可点的信号。 */
 button.npr-src-row-name.is-editable { display: block; width: 100%; padding: 0; border: 0; background: none; font: inherit; font-size: 13px; text-align: left; cursor: text; }
 button.npr-src-row-name.is-editable:hover { color: var(--npr-accent-strong); }
-.npr-src-rename { width: 100%; min-width: 0; height: 26px; padding: 0 7px; border: 1px solid var(--npr-border-strong); border-radius: 6px; background: var(--npr-bg); color: var(--npr-fg); font: inherit; font-size: 13px; }
+.npr-src-rename { width: 100%; min-width: 0; height: 28px; padding: 0 8px; border: 1px solid var(--npr-set-line); border-radius: 8px; background: var(--npr-bg); color: var(--npr-fg); font: inherit; font-size: 13px; }
+.npr-src-rename:focus-visible { outline: none; border-color: color-mix(in srgb, var(--npr-fg) 38%, var(--npr-bg)); box-shadow: 0 0 0 3px var(--npr-set-ring-input); }
 /* 路径用等宽 + 可选中：用户经常要把它复制出去（去访达 / 网盘客户端里找那本书）。 */
 .npr-src-row-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--npr-muted); font-size: 11px; font-family: var(--npr-mono, ui-monospace, SFMono-Regular, Menlo, monospace); user-select: text; }
-.npr-src-row-meta { flex: none; color: var(--npr-muted); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.npr-src-row-meta { flex: none; color: var(--npr-muted); font-size: 11.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 /* ★ 待办/警告色不能直接用令牌原色。`--dsw-alias-state-warn-primary` 是 `#f59e0b`，
    在白底上实测对比度只有 **2.15** —— 11–12px 的小字根本读不清（WCAG AA 要 4.5）。
    按 `color-mix` 往**正文色**方向压一档：浅色下压深、深色下提亮，
    一个声明同时管两种主题（实测浅色 4.7 / 深色 11.2）。 */
 .npr-src-row-meta.is-todo { color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 62%, var(--npr-fg)); }
 .npr-src-row .npr-icon { flex: 0 0 auto; }
-/* 行内小按钮（生成 / 重新生成 / 解除授权）：比正文按钮轻一档，否则一行里两个主按钮。 */
-.npr-src-mini { flex: none; height: 27px; padding: 0 10px; border: 1px solid var(--npr-border); border-radius: 7px; background: transparent; color: var(--npr-fg); font: inherit; font-size: 11px; white-space: nowrap; cursor: pointer; }
-.npr-src-mini:hover:not(:disabled) { background: var(--npr-hover); }
-.npr-src-mini:disabled { opacity: .45; cursor: default; }
 
-.npr-src-empty { margin: 0; color: var(--npr-muted); font-size: 12px; }
+/* 行内小按钮（生成 / 重新生成 / 解除授权）：比正文按钮轻一档。
+   平时无框（只留文字与 hover 底），免得每一行都挂一颗描边盒子；
+   未生成的「生成」用 `.is-primary` 给一圈浅品牌色，指出该点哪里。 */
+.npr-src-mini { flex: none; height: 28px; padding: 0 9px; border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--npr-muted); font: inherit; font-size: 11.5px; font-weight: 500; white-space: nowrap; cursor: pointer; transition: background-color .12s ease, color .12s ease, border-color .12s ease; }
+.npr-src-mini:hover:not(:disabled) { background: var(--npr-hover); color: var(--npr-fg); }
+.npr-src-mini:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--npr-set-ring-btn); }
+.npr-src-mini:disabled { opacity: .5; cursor: default; }
+.npr-src-mini.is-primary { border-color: color-mix(in srgb, var(--npr-accent) 38%, var(--npr-bg)); background: color-mix(in srgb, var(--npr-accent) 8%, var(--npr-bg)); color: var(--npr-accent-strong); }
+.npr-src-mini.is-primary:hover:not(:disabled) { background: color-mix(in srgb, var(--npr-accent) 15%, var(--npr-bg)); color: var(--npr-accent-strong); }
+
+/* 空状态：虚线框 = 「这里还没东西」，比一行灰字更像一个待填的槽。 */
+.npr-src-empty { margin: 0; padding: 12px 14px; border: 1px dashed var(--npr-set-line); border-radius: var(--npr-set-radius); color: var(--npr-muted); font-size: 12px; line-height: 1.6; }
+
+/* 输入框行：输入框复用 `.npr-set-field`（36 高 / 圆角 10 / 聚焦环），
+   这里只把它从 320px 定宽放开成占满剩余宽度。 */
 .npr-src-add { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-.npr-src-add input { flex: 1 1 240px; min-width: 0; }
+.npr-src-field { flex: 1 1 240px; max-width: none; }
 .npr-src-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-/* ★ 正文按钮必须显式**画**出来，不能靠浏览器默认。
-   踩过：`is-primary` 这个类在 JSX 里用了 **4 处**、CSS 里**一处都没有**，
-   而 `scripts/check-classes.mjs` 只认 `npr-` 前缀（`CLASS_RE = /\.(npr-…)/`），
-   **结构上看不见 `is-`** ⇒ 门禁全绿。
-   后果是这些按钮落回 UA 的 `2px outset` 按钮灰 —— 实测浅色与深色算出来**一模一样**的
-   `#000000 / #efefef / 13.33px`，也就是「主题根本没生效」。
-   症状是深色主题下卡片中间杵着一块浅灰原生按钮；而它在浅色下看着「还行」，
-   所以**只审浅色截图发现不了**。 */
-.npr-src-add button,
-.npr-src-actions button,
-.npr-src-picker-head button { display: inline-flex; align-items: center; gap: 5px; height: 30px; padding: 0 12px; border: 1px solid var(--npr-border-strong); border-radius: 7px; background: var(--npr-bg-2); color: var(--npr-fg); font: inherit; font-size: 12px; white-space: nowrap; cursor: pointer; }
-.npr-src-add button:hover:not(:disabled),
-.npr-src-actions button:hover:not(:disabled),
-.npr-src-picker-head button:hover:not(:disabled) { background: var(--npr-hover); }
-.npr-src-add button:disabled,
-.npr-src-actions button:disabled,
-.npr-src-picker-head button:disabled { opacity: .45; cursor: default; }
-/* 主按钮：**一个动作块里只该有一个**。用它跟 `.npr-src-mini` 拉开一档 ——
-   否则「生成全部」与「重新生成」看起来一样重，用户会去点那个更省事的。
-   取「品牌色作底 + 页面底色作字」，一个声明在明暗两种主题下都自动反相（实测两处都 ≥ 12:1）。 */
-.npr-src-actions button.is-primary { border-color: transparent; background: var(--npr-accent); color: var(--npr-bg); font-weight: 600; }
-.npr-src-actions button.is-primary:hover:not(:disabled) { background: var(--npr-accent-strong); }
+
+/* 正文按钮（添加目录 / 打开授权页 / 浏览网盘目录 / 应用并重新载入 / 保存应用）：
+   对齐全设置页的次级描边按钮（32 高 / 圆角 10 / 1px 发丝边），主按钮用品牌色实心。
+   ★ 必须显式**画**出来，不能靠浏览器默认：`is-primary` 曾经在 CSS 里一个声明都没有，
+     `check-classes` 只认 `npr-` 前缀所以没拦住，结果按钮落回 UA 的灰按钮（深色主题下
+     是浅灰原生块）。现在所有正文按钮都带 `.npr-src-btn`，样式一定命中。 */
+.npr-src-btn { display: inline-flex; align-items: center; gap: 5px; height: 32px; padding: 0 12px; border: 1px solid var(--npr-set-line); border-radius: var(--npr-set-radius-ctl); background: transparent; color: var(--npr-fg); font: inherit; font-size: 12px; font-weight: 500; white-space: nowrap; cursor: pointer; transition: background-color .12s ease, border-color .12s ease; }
+.npr-src-btn:hover:not(:disabled) { background: color-mix(in srgb, var(--npr-fg) 5%, transparent); border-color: color-mix(in srgb, var(--npr-fg) 16%, var(--npr-bg)); }
+.npr-src-btn:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--npr-set-ring-btn); }
+.npr-src-btn:disabled { opacity: .55; cursor: default; }
+/* 主按钮：**一个动作块里只该有一个**。取「品牌色作底 + 页面底色作字」，
+   明暗两种主题下自动反相（沿用在用的取值，实测两处都 ≥ 12:1）。 */
+.npr-src-btn.is-primary { border-color: transparent; background: var(--npr-accent); color: var(--npr-bg); font-weight: 600; }
+.npr-src-btn.is-primary:hover:not(:disabled) { background: var(--npr-accent-strong); border-color: transparent; }
+
 /* 说明文字。三档语气分开：普通（灰）、待办（黄）、错误（红）——
    合成一句「状态异常」等于什么都没说。 */
-.npr-src-hint { margin: 0; color: var(--npr-muted); font-size: 12px; line-height: 1.7; word-break: break-word; }
+.npr-src-hint { margin: 0; color: var(--npr-muted); font-size: 11.5px; line-height: 1.7; word-break: break-word; }
 .npr-src-hint code { color: var(--npr-fg); font-family: var(--npr-mono, ui-monospace, SFMono-Regular, Menlo, monospace); user-select: text; }
 /* 同上：警告色要压一档才够对比度（见 `.npr-src-row-meta.is-todo` 上面的说明）。 */
 .npr-src-hint.is-todo { color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 62%, var(--npr-fg)); }
 .npr-src-hint.is-bad { color: var(--dsw-alias-state-error-primary); }
-.npr-src-note { margin: 0; min-height: 17px; color: var(--npr-muted); font-size: 12px; text-align: right; }
 
-/* 网盘应用的准备说明。必须看起来「有几步」——否则用户会以为填完 AppKey 就完事了。
+/* 折叠的长说明：卡片里只留一句必须看见的，规则细节收进这里（点开才占高度）。 */
+.npr-src-more { font-size: 11.5px; color: var(--npr-muted); }
+.npr-src-more > summary { width: max-content; max-width: 100%; cursor: pointer; list-style: none; font-size: 11.5px; color: var(--npr-muted); }
+.npr-src-more > summary::-webkit-details-marker { display: none; }
+.npr-src-more > summary::before { content: '▸'; display: inline-block; width: 14px; transition: transform .12s ease; }
+.npr-src-more[open] > summary::before { transform: rotate(90deg); }
+.npr-src-more > summary:hover { color: var(--npr-fg); }
+.npr-src-more > summary:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--npr-set-ring-btn); border-radius: 4px; }
+.npr-src-more > .npr-src-hint { margin-top: 6px; padding-left: 14px; }
+
+/* 网盘应用的准备说明：放在凹面面板里，看起来是「一段要读的步骤」而不是正文里多出的几行字。
    ★ `padding-left: 22px` 是给序号留位：默认的 40px 在窄弹窗里换行后会参差。 */
-.npr-src-steps { margin: 0; padding-left: 22px; color: var(--npr-muted); font-size: 12px; line-height: 1.75; }
+.npr-src-guide { padding: 12px 14px; border: 1px solid var(--npr-set-line-soft); border-radius: var(--npr-set-radius); background: var(--npr-set-sunken); }
+.npr-src-guide-title { margin: 0 0 6px; color: var(--npr-fg); font-size: 12px; line-height: 1.6; }
+.npr-src-steps { margin: 0; padding-left: 22px; color: var(--npr-muted); font-size: 11.5px; line-height: 1.75; }
 .npr-src-steps li + li { margin-top: 3px; }
 .npr-src-steps code { color: var(--npr-fg); }
 .npr-src-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; }
-.npr-src-grid label { display: grid; gap: 4px; color: var(--npr-muted); font-size: 11px; }
+.npr-src-grid label { display: grid; gap: 5px; min-width: 0; color: var(--npr-muted); font-size: 11px; }
+.npr-src-grid .npr-src-field { width: 100%; }
+
 /* 网盘目录选择器。列表限高滚动：网盘根目录下可能有几十个文件夹。 */
-.npr-src-picker { padding: 12px; border: 1px solid var(--npr-border); border-radius: 9px; background: var(--npr-bg-2); }
+.npr-src-picker { padding: 12px; border: 1px solid var(--npr-set-line-soft); border-radius: var(--npr-set-radius); background: var(--npr-set-sunken); }
 .npr-src-picker-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; }
 .npr-src-picker-head code { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--npr-fg); font-size: 12px; user-select: text; }
 .npr-src-picker-list { display: grid; gap: 1px; max-height: 220px; overflow: auto; margin: 0 0 8px; padding: 0; list-style: none; }
@@ -2138,6 +2163,36 @@ button.npr-src-row-name.is-editable:hover { color: var(--npr-accent-strong); }
 /* 扫描里失败的源：逐条说「哪个源、为什么」。只说「部分失败」等于没说，用户不知道修哪个。 */
 .npr-src-errors { margin: 0; padding-left: 18px; color: var(--dsw-alias-state-error-primary); font-size: 12px; line-height: 1.7; }
 .npr-src-errors code { user-select: text; }
+
+/* 书架现有多少本：第三步的「结果」。凹面条 + 大一号的数字，比夹在灰字里的一句更醒目。 */
+.npr-src-status { margin: 0; padding: 10px 12px; border-radius: var(--npr-set-radius); background: var(--npr-set-sunken); color: var(--npr-muted); font-size: 12px; line-height: 1.6; }
+.npr-src-status strong { color: var(--npr-fg); font-size: 14px; font-variant-numeric: tabular-nums; }
+.npr-src-status.is-todo { color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 62%, var(--npr-fg)); }
+
+/* ---- 存储卡（CacheSettings）-----------------------------------------------
+   逐项清单 + 占比条。四类缓存各自一行：圆点当图例、标签、说明、右侧等宽数值。
+   行高 32 加 1px 发丝线 —— 比原来挤在两句灰字里清楚得多（用户找不到「语音识别」）。 */
+.npr-store { display: grid; gap: 14px; align-content: start; --npr-store-c1: color-mix(in srgb, var(--npr-fg) 72%, var(--npr-bg)); --npr-store-c2: color-mix(in srgb, var(--npr-accent) 60%, var(--npr-bg)); --npr-store-c3: color-mix(in srgb, var(--npr-fg) 28%, var(--npr-bg)); --npr-store-c4: var(--npr-accent); }
+.npr-store-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.npr-store-total { color: var(--npr-muted); font-size: 11.5px; }
+.npr-store-total strong { color: var(--npr-fg); font-size: 13px; font-variant-numeric: tabular-nums; }
+/* 四个段落色调都从品牌色 / 中性色推出来，不引入第四种色相：
+   深墨（解读缓存）/ 中品牌（网盘）/ 浅灰（备份）/ 纯品牌（语音识别）。 */
+.npr-store-bar { display: flex; gap: 2px; height: 8px; overflow: hidden; border-radius: 999px; background: var(--npr-set-sunken); }
+.npr-store-bar > span { display: block; height: 100%; min-width: 4px; }
+.npr-store-seg.is-digests, .npr-store-dot.is-digests { background: var(--npr-store-c1); }
+.npr-store-seg.is-pan, .npr-store-dot.is-pan { background: var(--npr-store-c2); }
+.npr-store-seg.is-backups, .npr-store-dot.is-backups { background: var(--npr-store-c3); }
+.npr-store-seg.is-asr, .npr-store-dot.is-asr { background: var(--npr-store-c4); }
+.npr-store-rows { display: grid; margin: 0; padding: 0; list-style: none; }
+.npr-store-row { display: flex; align-items: baseline; gap: 9px; min-height: 32px; padding: 6px 0; border-bottom: 1px solid var(--npr-set-line-soft); }
+.npr-store-rows > li:last-child { border-bottom: 0; }
+.npr-store-dot { flex: none; align-self: center; width: 8px; height: 8px; border-radius: 50%; }
+.npr-store-label { flex: none; color: var(--npr-fg); font-size: 12.5px; }
+.npr-store-note { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--npr-muted); font-size: 11px; }
+.npr-store-value { flex: none; margin-left: auto; color: var(--npr-fg); font-size: 12.5px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.npr-store-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; }
+.npr-store-actions .npr-src-hint { flex: 1 1 260px; min-width: 0; }
 
 
 @container (max-width: 700px) {

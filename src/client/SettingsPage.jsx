@@ -351,9 +351,9 @@ export function SettingsPage({ api, onClose, notify, onSubscriptionsChanged, ini
           {settings && tab === 'library' && <section aria-label="电子书书架设置">
             <div className="npr-settings-intro"><h2>电子书书架</h2><p>配好书源、生成书单，然后在插件里直接读原版式 PDF。</p></div>
             {/* 这一条是**页级开关**（管的是「阅读器里要不要出现书架这一页」），不属于三步里的
-                任何一步。所以它刻意**不套卡片**：五张一样重的卡并排正是旧版看着乱的原因 ——
-                一个全局开关和「配源」长得一样重，用户就看不出该先做哪个。 */}
-            <div className="npr-lib-switch">
+                任何一步。0.97.0 之后它用设置页通用的开关卡（与「阅读体验」「朗读」里的开关行同款），
+                下面三步则各是一张带编号的步骤卡 —— 一层是设置项、一层是流程，两种形状分得开。 */}
+            <div className="npr-settings-card npr-settings-toggle-row">
               <div><h3>在阅读器里显示书架入口</h3><p>关掉之后顶部就只剩「订阅」，书架这一页不再出现（已经记下的阅读进度不会丢）。</p></div>
               <label className="npr-switch"><input type="checkbox" aria-label="在阅读器里显示书架入口" checked={settings.bookshelf !== false} onChange={event => change({ bookshelf: event.target.checked })} /><span aria-hidden="true" /></label>
             </div>
