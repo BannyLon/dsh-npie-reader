@@ -8,7 +8,7 @@
  */
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, afterEach, beforeEach, describe, it } from 'node:test';
@@ -26,7 +26,10 @@ import {
 const sandbox = await mkdtemp(join(tmpdir(), 'npie-store-'));
 process.env.DSH_HOME = sandbox;
 
-const { MAX_ARTICLE_BODIES, RssStore, dataFilePath, defaultData } = await loadHostBundle();
+const {
+  AI_SHARD_COUNT, ARTICLE_SHARD_COUNT, MAX_ARTICLE_BODIES, RssStore, aiShardIndex, aiShardPath,
+  articleShardIndex, articleShardPath, dataFilePath, defaultData, feedShardPath, shardRootDir,
+} = await loadHostBundle();
 
 const silentLogger = { warn() {}, info() {}, error() {} };
 
@@ -62,6 +65,36 @@ afterEach(() => {
 
 async function resetSandbox() {
   await rm(join(sandbox, 'storages'), { recursive: true, force: true });
+}
+
+/**
+ * 把盘上的 `data.json`（状态）+ 各分片合并回「旧格式整份文档」，方便断言
+ * 「重启后会读成什么」。0.97.0 拆了分片之后，直接 `JSON.parse(data.json)` 只能
+ * 看到小状态，看不到订阅正文 / 文章 / AI 译文。
+ */
+async function readPersisted() {
+  const state = JSON.parse(await readFile(dataFilePath(), 'utf8'));
+  const ids = Array.isArray(state.subscriptionIds) ? state.subscriptionIds : [];
+  const subscriptions = [];
+  for (const id of ids) subscriptions.push(JSON.parse(await readFile(feedShardPath(id), 'utf8')));
+  const mergeBuckets = async (count, pathOf) => {
+    const merged = {};
+    for (let index = 0; index < count; index += 1) {
+      try {
+        Object.assign(merged, JSON.parse(await readFile(pathOf(index), 'utf8')));
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+      }
+    }
+    return merged;
+  };
+  const { subscriptionIds: _ignored, ...rest } = state;
+  return {
+    ...rest,
+    subscriptions,
+    articles: await mergeBuckets(ARTICLE_SHARD_COUNT, articleShardPath),
+    ai: await mergeBuckets(AI_SHARD_COUNT, aiShardPath),
+  };
 }
 
 after(() => rm(sandbox, { recursive: true, force: true }));
@@ -212,7 +245,7 @@ describe('load', () => {
     await store.load();
     await store.reset();
 
-    const now = JSON.parse(await readFile(path, 'utf8'));
+    const now = await readPersisted();
     assert.deepEqual(now.subscriptions, [], 'reset 之后盘上必须是默认值');
   });
 
@@ -286,11 +319,14 @@ describe('load', () => {
 
     const store = newStore();
     await store.load();
+    const before = JSON.parse(JSON.stringify(store.data));
     const backup = await store.reset();
 
     assert.ok(backup, 'reset() 必须返回备份路径');
-    assert.equal(await readFile(backup, 'utf8'), original, '备份必须逐字节等于被覆盖前的内容');
-    const now = JSON.parse(await readFile(path, 'utf8'));
+    // 0.97.0：备份是「旧格式整份文档」（状态 + 分片合并），回退旧版时改名回
+    // data.json 即可被旧版直接读；所以这里按文档比较，而不是逐字节比状态文件。
+    assert.deepEqual(JSON.parse(await readFile(backup, 'utf8')), before, '备份必须完整保留被覆盖前的数据');
+    const now = await readPersisted();
     assert.deepEqual(now.subscriptions, [], 'reset 之后盘上是默认值');
   });
 
@@ -306,7 +342,7 @@ describe('load', () => {
 
     await store.reset();
     assert.equal(store.corrupt, false, 'reset 必须清掉 corrupt 标记');
-    const now = JSON.parse(await readFile(path, 'utf8'));
+    const now = await readPersisted();
     assert.deepEqual(now.subscriptions, [], 'reset 之后盘上是默认值');
   });
 
@@ -357,11 +393,11 @@ describe('flush', () => {
   it('writes the whole document and leaves no temp file behind', async () => {
     const store = newStore();
     await store.load();
-    store.data.read['feed:a'] = 42;
+    store.markRead(['feed:a'], true);
     await store.flush();
 
     const path = dataFilePath();
-    assert.deepEqual(JSON.parse(await readFile(path, 'utf8')), store.data);
+    assert.deepEqual(await readPersisted(), store.data);
 
     const leftovers = (await readdir(dirname(path))).filter((name) => name.endsWith('.tmp'));
     assert.deepEqual(leftovers, [], 'the atomic temp file must be renamed away, not left on disk');
@@ -370,15 +406,16 @@ describe('flush', () => {
   it('serializes concurrent flushes instead of interleaving them', async () => {
     const store = newStore();
     await store.load();
-    store.data.read['feed:a'] = 1;
+    store.markRead(['feed:a'], true);
     const first = store.flush();
-    store.data.read['feed:b'] = 2;
+    store.markRead(['feed:b'], true);
     const second = store.flush();
     await Promise.all([first, second]);
 
     // The last flush must have seen the last mutation — an interleaved write
     // would have persisted the older snapshot.
-    assert.deepEqual(Object.keys(JSON.parse(await readFile(dataFilePath(), 'utf8')).read).sort(), ['feed:a', 'feed:b']);
+    const persisted = await readPersisted();
+    assert.deepEqual(Object.keys(persisted.read).sort(), ['feed:a', 'feed:b']);
   });
 });
 
@@ -559,6 +596,259 @@ describe('catalog', () => {
     const view = store.listCatalog();
     assert.equal(view.sources, store.data.catalog.sources);
     assert.equal(view.hidden, store.data.catalog.hidden);
+  });
+});
+
+/**
+ * 0.97.0 分片落盘：`data.json` 只留小状态，订阅 / 文章 / AI 译文按分片保存。
+ *
+ * 这组用例钉住的是**写放大**：点一下已读不应该重写 8 MB 的订阅分片。
+ * 判据用 mtime 冻结法（把文件 mtime 拨到 2000 年，写盘后 mtime 变了就说明被重写了），
+ * 不用「耗时 < 几 ms」这种会随机器抖动的断言。
+ */
+describe('分片落盘（0.97.0）', () => {
+  beforeEach(resetSandbox);
+
+  const seedLegacy = () => ({
+    settings: { aiAssist: true },
+    subscriptions: [
+      {
+        id: 'feed:a', url: 'https://a.example/f', name: 'A',
+        entries: [{ key: 'feed:e1', title: 'E1', html: '<p>hello</p>' }],
+      },
+      {
+        id: 'feed:b', url: 'https://b.example/f', name: 'B',
+        entries: [{ key: 'feed:e2', title: 'E2', html: '<p>world</p>' }],
+      },
+    ],
+    articles: { 'feed:e1': { key: 'feed:e1', html: '<p>cached</p>', fetchedAt: 1 } },
+    ai: { 'feed:e1': { translate: { generatedAt: 2, body: '你好' } } },
+    favorites: { 'feed:e1': { savedAt: 3 } },
+    read: { 'feed:e1': 4 },
+  });
+
+  /** 写一份旧格式 data.json（模拟老版本用户升级）。 */
+  async function seedLegacyFile(doc = seedLegacy()) {
+    const path = dataFilePath();
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, JSON.stringify(doc), 'utf8');
+    return doc;
+  }
+
+  /** 把 mtime 拨到 2000 年并返回它；之后 mtime 变了就说明文件被重写过。 */
+  async function freezeMtime(file) {
+    const old = new Date('2000-01-01T00:00:00Z');
+    await utimes(file, old, old);
+    return (await stat(file)).mtimeMs;
+  }
+
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  it('旧格式加载时自动迁移：data.json 只剩状态，大块进分片，并留旧格式全文备份', async () => {
+    const doc = await seedLegacyFile();
+    const store = newStore();
+    await store.load();
+
+    assert.equal(store.data.subscriptions.length, 2, '内存形状不变：订阅仍是完整数组');
+    const state = JSON.parse(await readFile(dataFilePath(), 'utf8'));
+    assert.equal('subscriptions' in state, false, 'data.json 不再含订阅大块');
+    assert.equal('articles' in state, false, 'data.json 不再含文章缓存');
+    assert.equal('ai' in state, false, 'data.json 不再含 AI 译文');
+    assert.deepEqual(state.subscriptionIds, ['feed:a', 'feed:b'], '状态里只留订阅 id 顺序');
+    assert.equal(JSON.parse(await readFile(feedShardPath('feed:a'), 'utf8')).entries[0].html, '<p>hello</p>');
+    assert.equal(JSON.parse(await readFile(feedShardPath('feed:b'), 'utf8')).entries[0].html, '<p>world</p>');
+
+    // 旧格式全文备份：回退旧版 = 改名回 data.json
+    const names = await readdir(dirname(dataFilePath()));
+    const backupName = names.find((name) => name.startsWith('data.json.bak-pre-shard-'));
+    assert.ok(backupName, '迁移前必须留一份旧格式全文备份');
+    assert.deepEqual(JSON.parse(await readFile(join(dirname(dataFilePath()), backupName), 'utf8')), doc);
+
+    // 新 store 重新加载得到完全一样的内存数据（往返）
+    const again = newStore();
+    await again.load();
+    assert.deepEqual(again.data, store.data);
+  });
+
+  it('已读 / 收藏只重写 data.json，订阅分片、正文桶、AI 桶一个都不动', async () => {
+    await seedLegacyFile();
+    const store = newStore();
+    await store.load();
+    const feedFile = feedShardPath('feed:a');
+    const bucketFile = articleShardPath(articleShardIndex('feed:e1'));
+    const aiFile = aiShardPath(aiShardIndex('feed:e1'));
+    const frozen = {
+      feed: await freezeMtime(feedFile),
+      bucket: await freezeMtime(bucketFile),
+      ai: await freezeMtime(aiFile),
+    };
+
+    store.markRead(['feed:e2'], true);
+    store.setFavorite('feed:e2', true);
+    await store.flush();
+
+    assert.equal((await stat(feedFile)).mtimeMs, frozen.feed, '订阅分片不该被重写');
+    assert.equal((await stat(bucketFile)).mtimeMs, frozen.bucket, '文章桶不该被重写');
+    assert.equal((await stat(aiFile)).mtimeMs, frozen.ai, 'AI 桶不该被重写');
+    const state = JSON.parse(await readFile(dataFilePath(), 'utf8'));
+    assert.ok(state.read['feed:e2']);
+    assert.ok(state.favorites['feed:e2']);
+    // 磁盘上 data.json 只有小状态：远小于分片总量
+    const stateSize = (await stat(dataFilePath())).size;
+    const feedSize = (await stat(feedFile)).size;
+    assert.ok(stateSize < feedSize + 1024, `状态文件应小于单个分片（state ${stateSize} / feed ${feedSize}）`);
+  });
+
+  it('刷新一个订阅只重写它自己那份分片，其他订阅与 data.json 都不动', async () => {
+    await seedLegacyFile();
+    const store = newStore();
+    await store.load();
+    const fileA = feedShardPath('feed:a');
+    const fileB = feedShardPath('feed:b');
+    const oldA = await freezeMtime(fileA);
+    const oldB = await freezeMtime(fileB);
+    const oldState = await freezeMtime(dataFilePath());
+
+    const sub = store.subscriptionById('feed:a');
+    sub.entries = [{ key: 'feed:new', title: 'New', html: '<p>new</p>' }, ...sub.entries];
+    sub.lastFetchedAt = Date.now();
+    // service.js 改订阅对象之后调的就是这个；调 touch()（只标状态）会静默丢改动。
+    store.touchFeed(sub.id);
+    await store.flush();
+
+    assert.notEqual((await stat(fileA)).mtimeMs, oldA, '被改的订阅分片必须重写');
+    assert.equal(JSON.parse(await readFile(fileA, 'utf8')).entries[0].key, 'feed:new');
+    assert.equal((await stat(fileB)).mtimeMs, oldB, '没改的订阅分片不该重写');
+    assert.equal((await stat(dataFilePath())).mtimeMs, oldState, '只改订阅内容不该重写 data.json');
+
+    const again = newStore();
+    await again.load();
+    assert.equal(again.subscriptionById('feed:a').entries[0].key, 'feed:new');
+  });
+
+  it('打开文章只重写它所在的那个桶，并更新 data.json 的 recent', async () => {
+    await seedLegacyFile();
+    const store = newStore();
+    await store.load();
+    const frozen = new Map();
+    for (let index = 0; index < ARTICLE_SHARD_COUNT; index += 1) {
+      const file = articleShardPath(index);
+      if (existsSync(file)) frozen.set(index, await freezeMtime(file));
+    }
+    const oldState = await freezeMtime(dataFilePath());
+    const key = 'feed:opened';
+    const dirtyBucket = articleShardIndex(key);
+
+    store.putArticle({ key, html: '<p>body</p>' });
+    await store.flush();
+
+    for (let index = 0; index < ARTICLE_SHARD_COUNT; index += 1) {
+      const file = articleShardPath(index);
+      if (index === dirtyBucket) {
+        assert.equal(JSON.parse(await readFile(file, 'utf8'))[key].html, '<p>body</p>');
+      } else if (frozen.has(index)) {
+        assert.equal((await stat(file)).mtimeMs, frozen.get(index), `第 ${index} 桶不该被重写`);
+      } else {
+        assert.equal(existsSync(file), false, `空桶 ${index} 不该被凭空创建`);
+      }
+    }
+    assert.notEqual((await stat(dataFilePath())).mtimeMs, oldState, 'recent 变了，状态要写');
+    const again = newStore();
+    await again.load();
+    assert.equal(again.getArticle(key).html, '<p>body</p>');
+  });
+
+  it('AI 译文只写它所在的桶，不重写 data.json', async () => {
+    await seedLegacyFile();
+    const store = newStore();
+    await store.load();
+    const oldState = await freezeMtime(dataFilePath());
+    store.putAiVersion('feed:e1', 'translate', { generatedAt: 10, body: '译文' });
+    await store.flush();
+    assert.equal((await stat(dataFilePath())).mtimeMs, oldState, '只改 AI 译文不该重写 data.json');
+    const again = newStore();
+    await again.load();
+    assert.equal(again.getAiVersion('feed:e1', 'translate').body, '译文');
+  });
+
+  it('文章缓存被裁掉的条目：所在桶也会重写，重启后不复活', async () => {
+    const store = newStore();
+    await store.load();
+    for (let i = 0; i < MAX_ARTICLE_BODIES + 5; i += 1) {
+      store.putArticle({ key: `feed:k${i}`, html: `<p>${i}</p>` });
+    }
+    await store.flush();
+    const persisted = await readPersisted();
+    assert.deepEqual(Object.keys(persisted.articles).sort(), Object.keys(store.data.articles).sort());
+    const again = newStore();
+    await again.load();
+    assert.deepEqual(again.data.articles, store.data.articles);
+    assert.deepEqual(again.data.recent, store.data.recent);
+  });
+
+  it('touch() 之后显式 flush()：去抖计时器被清掉，500ms 后不会再写第二次', async () => {
+    const store = newStore();
+    await store.load();
+    store.markRead(['feed:a'], true);
+    await store.flush();
+    const first = await stat(dataFilePath());
+
+    store.markRead(['feed:b'], true); // 安排 500ms 去抖
+    await store.flush(); // 立即写掉
+    const second = await stat(dataFilePath());
+    assert.notEqual(second.mtimeMs, first.mtimeMs, '显式 flush 应当写盘');
+    await sleep(700);
+    const third = await stat(dataFilePath());
+    assert.equal(third.mtimeMs, second.mtimeMs, '★ 去抖计时器没清掉的话这里会再写一次（双写）');
+  });
+
+  it('state 里列了订阅但分片文件缺失 ⇒ 按损坏处理，拒绝覆盖', async () => {
+    await seedLegacyFile();
+    const store = newStore();
+    await store.load();
+    await rm(feedShardPath('feed:a'));
+    const before = await readFile(dataFilePath());
+
+    const again = newStore();
+    await assert.rejects(() => again.load(), /refusing to overwrite/);
+    assert.equal(again.corrupt, true);
+    assert.match(again.corruptReason, /订阅分片/);
+
+    again.markRead(['feed:x'], true);
+    await again.flush();
+    assert.deepEqual(await readFile(dataFilePath()), before, '损坏状态必须拒绝写盘');
+  });
+
+  it('文章桶文件损坏 ⇒ 按损坏处理，拒绝覆盖', async () => {
+    await seedLegacyFile();
+    const store = newStore();
+    await store.load();
+    const bucket = articleShardPath(articleShardIndex('feed:e1'));
+    await writeFile(bucket, '{"feed:e1": [truncated', 'utf8');
+    const before = await readFile(dataFilePath());
+
+    const again = newStore();
+    await assert.rejects(() => again.load(), /refusing to overwrite/);
+    assert.equal(again.corrupt, true);
+    assert.match(again.corruptReason, /文章分片/);
+    again.markRead(['feed:x'], true);
+    await again.flush();
+    assert.deepEqual(await readFile(dataFilePath()), before);
+  });
+
+  it('reset() 清掉分片目录，重启后是干净的默认值', async () => {
+    await seedLegacyFile();
+    const store = newStore();
+    await store.load();
+    assert.equal(existsSync(feedShardPath('feed:a')), true);
+
+    await store.reset();
+    assert.equal(existsSync(shardRootDir()), false, '分片目录必须一起清掉，否则留下孤儿文件');
+    const again = newStore();
+    await again.load();
+    assert.deepEqual(again.data.subscriptions, []);
+    assert.deepEqual(again.data.articles, {});
+    assert.deepEqual(again.data.ai, {});
   });
 });
 

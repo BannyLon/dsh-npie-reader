@@ -5354,13 +5354,14 @@ export class RssService {
       //   下一次刷新若按 200 条裁，补进来的历史会被**静默丢回去** ——
       //   界面上看起来「补全成功了」，下一次刷新就少一大半，且没有任何提示。
       sub.entries = mergeEntries(sub.entries ?? [], fresh, sub.maxEntries ?? FEED_LIMITS.maxEntriesKept);
-      this.store.touch();
+      // 0.97.0：订阅正文在 feeds 分片里，改的是这一份，只标它脏（touch() 只写 data.json）。
+      this.store.touchFeed(sub.id);
       return { ok: true, added: fresh.length, error: undefined };
     } catch (error) {
       const message = String(error.message ?? error);
       sub.lastError = message;
       sub.status = 'error';
-      this.store.touch();
+      this.store.touchFeed(sub.id);
       return { ok: false, added: 0, error: message };
     }
   }
@@ -5579,7 +5580,7 @@ export class RssService {
     // 「查过、没有更多」要落盘：否则界面上那个入口会一直挂在一个已确认没有历史的源上。
     const markChecked = async () => {
       target.backfillCheckedAt = Date.now();
-      this.store.touch();
+      this.store.touchFeed(target.id);
       await this.store.flush();
     };
 
@@ -5631,7 +5632,7 @@ export class RssService {
     target.backfilledAt = Date.now();
     target.backfillCheckedAt = target.backfilledAt;
     target.archiveSource = discovery.source;
-    this.store.touch();
+    this.store.touchFeed(target.id);
     await this.store.flush();
     return { ...base, applied: true, added: fresh.length, total: target.entries.length };
   }
@@ -5803,7 +5804,7 @@ export class RssService {
         // 整体回滚（地址 / 条目 / 状态 / 名字一起还原），再把真实原因抛给调用方。
         // 不抛的话界面会当作「保存成功」，用户永远不会知道源没换成。
         Object.assign(sub, snapshot);
-        this.store.touch();
+        this.store.touchFeed(sub.id);
         await this.store.flush();
         throw new Error(`新地址抓不到内容，已保留原来的订阅：${refreshed.error ?? '未知错误'}`);
       }
@@ -5813,7 +5814,7 @@ export class RssService {
       for (const entry of sub.entries) entry.channelName = sub.name;
     }
     if (typeof group === 'string') sub.group = group.trim() || undefined;
-    this.store.touch();
+    this.store.touchFeed(sub.id);
     await this.store.flush();
     return sub;
   }
